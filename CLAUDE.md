@@ -11,7 +11,7 @@ engine flags). Never print its values.
 
 `api/api.php` (single entrypoint) -> JWT auth -> ACL gate -> `api/handlers/{module}/` ->
 `send_json_response()`. Modules: `auth`, `server`, `compatibility`, `rack`, `pipelines`,
-`location`, the 13 component types, `dashboard`, `search`, `users`, `vendors`, `acl`.
+`location`, the 14 component types, `dashboard`, `search`, `users`, `vendors`, `acl`.
 
 - `api/permission_map.php` is strict for `server`, `compatibility`, `rack` and every component
   action (components share one `component` template with `{module}` substitution). An unmapped
@@ -212,6 +212,10 @@ be the same deploy, because there is no safe intermediate state once a resolver 
   `inventory.device.rack` / `.unrack`. Racked = Status 2 with the rack's site stamped on the unit;
   `updateComponent()` and `deleteComponent()` refuse to change or destroy a racked one, and
   `RackPlacement::occupancy()` counts devices, so a switch and a server cannot share a U.
+- `cable` (patch cords) became the 14th on 2026-11-25. Plain stock: asset tag `BDC-CBL-nnnnnn`,
+  serial optional, excluded from `getBuildableComponentTables()`, nothing racks or installs it.
+  `cableinventory.unit_uuid` is filled by the DB (`DEFAULT uuid()`) and is not client-editable.
+  The table comes from seeder `2026_09_30_001`; until it runs, `cable-*` answers 503.
 - Tickets are retired as an engine: `core/models/tickets/*` (`TicketValidator`, `TicketItemService`,
   `TicketHistoryService`) now serve `PipelineManager`. There is no `TicketManager.php`.
 - Errors: `error_log()` the exception, return a proper HTTP code, leak no paths or secrets.
@@ -224,10 +228,10 @@ before they auto-upload — a syntax error here is a live 500.
 Four tests are left; none needs a database. There is no suite runner — run each directly.
 
 - `tests/catalogue_uuid_gate.php` — every catalogue UUID is unique (or allow-listed) and all
-  13 spec files were read; exit 1 otherwise.
+  14 spec files were read; exit 1 otherwise.
 - `tests/nic_port_layout_unit.php` — `NICPortTracker` per-port cages for mixed SFP/RJ45 cards.
-- `tests/cable_catalogue_check.php [path]` — the cable catalogue. `ims-data/cable/` doesn't
-  exist yet, so it exits 2 today.
+- `tests/cable_catalogue_check.php [path]` — the cable catalogue: schema plus the
+  fibre/copper field rules. Run it before every upload of `cable-level-3.json`.
 - `tests/spec_repository_equivalence.php` — `SpecRepository` returns what
   `ComponentDataService` returns; exit 1 on any difference.
 
