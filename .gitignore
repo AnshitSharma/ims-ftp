@@ -16,5 +16,9 @@ logs/*.log
 .claude-memory.md
 .claude/settings.local.json
 
+# Agent instruction files stay local -- never commit or push them
+CLAUDE.md
+AGENTS.md
+
 # Zip files
 ims-ftp.zip
