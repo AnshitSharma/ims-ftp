@@ -16,6 +16,7 @@ class ComponentSpecPaths {
         'chassis' => 'chassis/chasis-level-3.json',
         'serverplatform' => 'serverplatform/server-platform-level-3.json',
         'networkdevice' => 'networkdevice/network-device-level-3.json',
+        'cable' => 'cable/cable-level-3.json',
     ];
 
     public static function getBasePath(): string {

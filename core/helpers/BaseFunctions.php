@@ -37,7 +37,9 @@ $GLOBALS['_permission_cache'] = [];
 // their own. It is a full component type: {type}inventory, ACL module, asset tags.
 // 'networkdevice' (2026-09-29) is a router, switch or MUX: stocked and racked beside
 // servers, never installed in one -- getBuildableComponentTables() excludes it.
-define('VALID_COMPONENT_TYPES', ['cpu', 'ram', 'storage', 'motherboard', 'nic', 'caddy', 'chassis', 'pciecard', 'risercard', 'hbacard', 'sfp', 'serverplatform', 'networkdevice']);
+// 'cable' (2026-11-25) is a patch cord: stocked and asset-tagged, never installed in a
+// server; unit_uuid is its per-unit key.
+define('VALID_COMPONENT_TYPES', ['cpu', 'ram', 'storage', 'motherboard', 'nic', 'caddy', 'chassis', 'pciecard', 'risercard', 'hbacard', 'sfp', 'serverplatform', 'networkdevice', 'cable']);
 
 require_once __DIR__ . '/Response.php';
 require_once __DIR__ . '/Acl.php';
