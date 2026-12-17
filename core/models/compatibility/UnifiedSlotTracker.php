@@ -26,6 +26,7 @@ class UnifiedSlotTracker {
     // PCIe backward compatibility matrix
     private $slotCompatibility = [
         'x1' => ['x1', 'x4', 'x8', 'x16'],
+        'x2' => ['x2', 'x4', 'x8', 'x16'],
         'x4' => ['x4', 'x8', 'x16'],
         'x8' => ['x8', 'x16'],
         'x16' => ['x16']

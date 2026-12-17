@@ -2241,7 +2241,7 @@ class PipelineManager
             $userId,
             $note
         );
-        $this->notifyRequester('prerequisite_resolved', $parentId, $userId, ['note' => $note]);
+        $this->notifyRequester('prerequisite_resolved', $parentId, $userId, ['note' => $note, 'outcome' => $outcome]);
 
         $this->pdo->prepare("UPDATE tickets SET updated_at = NOW() WHERE id = ?")->execute([$parentId]);
     }

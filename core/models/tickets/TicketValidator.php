@@ -205,10 +205,16 @@ class TicketValidator
 
         // Quantity validation
         if (isset($item['quantity'])) {
-            if (!is_numeric($item['quantity']) || $item['quantity'] < 1) {
-                $errors[] = "$itemLabel: Quantity must be a positive integer";
-            } elseif ($item['quantity'] > 100) {
+            // Whole numbers only: is_numeric() let 1.5 and "2e1" through, and
+            // the INT column then truncated them to a quantity nobody asked for.
+            $qty = $item['quantity'];
+            $isWhole = is_int($qty) || (is_string($qty) && preg_match('/^\s*[0-9]+\s*$/', $qty));
+            if (!$isWhole || (int)$qty < 1) {
+                $errors[] = "$itemLabel: Quantity must be a whole number of at least 1";
+            } elseif ((int)$qty > 100) {
                 $errors[] = "$itemLabel: Quantity seems unreasonably high (max 100)";
+            } else {
+                $validatedItem['quantity'] = (int)$qty;
             }
         } else {
             $validatedItem['quantity'] = 1; // Default

@@ -656,6 +656,69 @@ function getEditableComponentColumns($type) {
 }
 
 /**
+ * Turn the form's "nothing" into NULL for the columns where '' is not a value.
+ *
+ * SerialNumber: UNIQUE, and MySQL allows many NULLs but only one ''.
+ * VendorID: an int column; "No vendor" posts ''. Strict SQL refused it with a
+ *   500, non-strict stored vendor 0, which names no vendor row.
+ * Date columns: DATE; clearing Failed On (or setting a failed unit back to
+ *   Available) posts ''. Strict SQL refused it, non-strict stored 0000-00-00.
+ *
+ * A non-blank date must be a real YYYY-MM-DD; a non-blank vendor must be a
+ * positive integer. Keys are matched case-insensitively and keep their casing.
+ *
+ * @throws InvalidArgumentException naming the bad field
+ */
+function normalizeComponentBlankFields(array &$safeData) {
+    $dateLabels = [
+        'purchasedate'     => 'Purchased',
+        'installationdate' => 'Installed',
+        'warrantyenddate'  => 'Warranty ends',
+        'faildate'         => 'Failed on',
+    ];
+
+    foreach ($safeData as $col => $value) {
+        $lc = strtolower($col);
+        $text = is_string($value) ? trim($value) : $value;
+
+        if ($lc === 'serialnumber') {
+            if ($value === null || trim((string)$value) === '') {
+                $safeData[$col] = null;
+            }
+            continue;
+        }
+
+        if ($lc === 'vendorid') {
+            if ($text === null || $text === '' || $text === '0' || $text === 0) {
+                $safeData[$col] = null;
+            } elseif (is_int($text) && $text > 0) {
+                // already fine
+            } elseif (is_string($text) && preg_match('/^[1-9][0-9]*$/', $text)) {
+                $safeData[$col] = (int)$text;
+            } else {
+                throw new InvalidArgumentException("Vendor must be chosen from the vendor list.");
+            }
+            continue;
+        }
+
+        if (isset($dateLabels[$lc])) {
+            if ($text === null || $text === '' || $text === '0000-00-00') {
+                $safeData[$col] = null;
+                continue;
+            }
+            if (!is_string($text)
+                || !preg_match('/^(\d{4})-(\d{2})-(\d{2})(?:[ T]\d{2}:\d{2}(?::\d{2})?)?$/', $text, $m)
+                || !checkdate((int)$m[2], (int)$m[3], (int)$m[1])) {
+                throw new InvalidArgumentException(
+                    $dateLabels[$lc] . " must be a real date (YYYY-MM-DD)."
+                );
+            }
+            $safeData[$col] = $m[1] . '-' . $m[2] . '-' . $m[3];
+        }
+    }
+}
+
+/**
  * Validate a client-supplied Status and derive status_v2 from it, in the one
  * statement that writes the row. [H-03 / F-10]
  *
@@ -687,9 +750,22 @@ function applyComponentStatusPair(array &$safeData, array $allowedCols, ?array $
     $statusCol   = $allowedCols['status'] ?? null;
     $statusV2Col = $allowedCols['status_v2'] ?? null;
 
-    $given = ($statusCol !== null && array_key_exists($statusCol, $safeData))
-        ? (int)$safeData[$statusCol]
-        : null;
+    $given = null;
+    if ($statusCol !== null && array_key_exists($statusCol, $safeData)) {
+        // Exactly 0 / 1 / 2 as an int or a digit string. A bare (int) cast
+        // turned '', 'abc' and '1abc' into 0 or 1 and then wrote the RAW value,
+        // so a junk status could land in the row with a status_v2 that did not
+        // match it.
+        $raw = $safeData[$statusCol];
+        if (is_int($raw)) {
+            $given = $raw;
+        } elseif (is_string($raw) && preg_match('/^\s*[0-9]\s*$/', $raw)) {
+            $given = (int)trim($raw);
+        } else {
+            throw new InvalidArgumentException("Status must be 0 (Failed) or 1 (Available).");
+        }
+        $safeData[$statusCol] = $given;
+    }
 
     if ($given !== null) {
         if ($given === 2) {
@@ -842,11 +918,9 @@ function prepareComponentInsert($pdo, $type, $data) {
     // SerialNumber carries a UNIQUE index: MySQL permits many NULLs but only
     // ONE ''. An empty string from the form would therefore let the first
     // serial-less unit save and make the *second* one die on a duplicate-key
-    // error. The unit stays addressable either way via its AssetTag.
-    if (array_key_exists('SerialNumber', $safeData)
-        && trim((string)$safeData['SerialNumber']) === '') {
-        $safeData['SerialNumber'] = null;
-    }
+    // error. The unit stays addressable either way via its AssetTag. Blank
+    // vendor and date fields get the same treatment (see the helper).
+    normalizeComponentBlankFields($safeData);
 
     // status_v2 must be BORN paired with Status. [F-21]
     //
@@ -1068,11 +1142,9 @@ function updateComponent($pdo, $type, $id, $data, $userId) {
         // Same NULL-not-'' rule as addComponent: clearing the serial on an edit
         // must store NULL. SerialNumber is UNIQUE and MySQL allows many NULLs but
         // only one '', so without this the first unit edited to a blank serial
-        // succeeds and every later one dies on a duplicate key.
-        if (array_key_exists('SerialNumber', $safeData)
-            && trim((string)$safeData['SerialNumber']) === '') {
-            $safeData['SerialNumber'] = null;
-        }
+        // succeeds and every later one dies on a duplicate key. Blank vendor
+        // and date fields likewise become NULL (see the helper).
+        normalizeComponentBlankFields($safeData);
 
         if (empty($safeData)) {
             throw new InvalidArgumentException("No valid fields provided for $type update");

@@ -25,6 +25,9 @@ final class SlotPlanner
     /** Ported verbatim from UnifiedSlotTracker::$slotCompatibility. */
     const SLOT_COMPATIBILITY = [
         'x1' => ['x1', 'x4', 'x8', 'x16'],
+        // Two catalogue cards are "PCIe 3.0 x2"; with no entry they fell back
+        // to x2-only slots, of which there are none, so they could never fit.
+        'x2' => ['x2', 'x4', 'x8', 'x16'],
         'x4' => ['x4', 'x8', 'x16'],
         'x8' => ['x8', 'x16'],
         'x16' => ['x16'],

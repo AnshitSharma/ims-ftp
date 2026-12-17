@@ -670,7 +670,7 @@ function handleUpdateConfiguration($serverBuilder, $user) {
             'total_changes' => count($changes),
             'components_updated' => $componentsUpdated,
             'configuration' => $configData,
-            'configuration_status_text' => getConfigurationStatusText($configData['configuration_status']),
+            'configuration_status_text' => getConfigurationStatusText($updatedConfig->get('configuration_status')),
             'updated_by_user_id' => $user['id'],
             'updated_at' => date('Y-m-d H:i:s')
         ]);

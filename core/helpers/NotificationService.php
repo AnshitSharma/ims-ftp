@@ -130,7 +130,14 @@ class NotificationService
                     $body = "$name was cancelled$byText.$reason";
                     break;
                 case 'prerequisite_resolved':
-                    $title = "Request $number: a prerequisite was resolved";
+                    // One event, three outcomes. A refusal leaves the parent
+                    // frozen, so "resolved" told the requester the opposite.
+                    $outcome = $extra['outcome'] ?? 'completed';
+                    $title = $outcome === 'rejected'
+                        ? "Request $number: a prerequisite was rejected"
+                        : ($outcome === 'cancelled'
+                            ? "Request $number: a prerequisite was withdrawn"
+                            : "Request $number: a prerequisite was resolved");
                     $body = isset($extra['note']) ? (string)$extra['note'] : "A prerequisite of $name was resolved.";
                     break;
                 default:
