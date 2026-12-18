@@ -473,9 +473,10 @@ class PipelineTemplateManager
             $roleId = null;
             if (($stage['assignee_type'] ?? null) === 'user') {
                 $userId = (int)$stage['assignee_id'];
-            } else {
+            } elseif (($stage['assignee_type'] ?? null) === 'role') {
                 $roleId = (int)$stage['assignee_id'];
             }
+            // 'carrier' stores neither: the request names its owner.
 
             $params = [
                 $templateId,
@@ -543,6 +544,23 @@ class PipelineTemplateManager
             return ['valid' => empty($errors), 'errors' => $errors];
         }
 
+        // A handover type's confirmation step is owned by "the carrier named on
+        // the request", stored as no default owner; createPipeline() fills it in
+        // per request (applyHandoverAssignee). Allowed on exactly one step with
+        // no effect, and only when this type's execution step performs a
+        // handover -- anywhere else an ownerless step is a step nobody can act on.
+        $performsHandover = false;
+        foreach ($stages as $stage) {
+            if (!empty($stage['effect_type'])
+                && trim($stage['effect_type']) === PipelineConfig::EFFECT_EXECUTE_REQUEST) {
+                $cfg = $this->normaliseEffectConfig($stage['effect_config'] ?? null);
+                if (in_array('inventory.component.relocate', (array)($cfg['action_types'] ?? []), true)) {
+                    $performsHandover = true;
+                }
+            }
+        }
+        $carrierSteps = 0;
+
         foreach ($stages as $i => $stage) {
             $label = 'Stage #' . ((int)$i + 1);
             if (empty($stage['name']) || trim($stage['name']) === '') {
@@ -554,12 +572,21 @@ class PipelineTemplateManager
             $type = $stage['assignee_type'] ?? null;
             // A positive integer: is_numeric let "2.9" through and insertStages() stored user 2.
             $id = filter_var($stage['assignee_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-            if (!in_array($type, ['user', 'role'], true)) {
+            if ($type === 'carrier') {
+                $carrierSteps++;
+                if (!$performsHandover) {
+                    $errors[] = "$label: only a type whose execution step performs a hardware handover can leave a step to the carrier";
+                } elseif (!empty($stage['effect_type'])) {
+                    $errors[] = "$label: the carrier's step cannot also perform the request's actions";
+                } elseif ($carrierSteps > 1) {
+                    $errors[] = "$label: only one step can be left to the carrier";
+                }
+            } elseif (!in_array($type, ['user', 'role'], true)) {
                 $errors[] = "$label: assignee_type must be 'user' or 'role'";
             } elseif ($id === false) {
                 $errors[] = "$label: a default owner (assignee_id) is required";
             } elseif ($type === 'user' && !$this->userExists($id)) {
-                $errors[] = "$label: assigned user not found";
+                $errors[] = "$label: assigned user not found or not active";
             } elseif ($type === 'role' && !$this->roleExists($id)) {
                 $errors[] = "$label: assigned role not found";
             }
@@ -664,9 +691,10 @@ class PipelineTemplateManager
         return null;
     }
 
+    /** An ACTIVE user: a deactivated account cannot act on the step it would own. */
     private function userExists($userId)
     {
-        $stmt = $this->pdo->prepare("SELECT COUNT(*) FROM users WHERE id = ?");
+        $stmt = $this->pdo->prepare("SELECT COUNT(*) FROM users WHERE id = ? AND status = 'active'");
         $stmt->execute([$userId]);
         return $stmt->fetchColumn() > 0;
     }

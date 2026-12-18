@@ -138,6 +138,33 @@ class PipelineManager
         if (count($actions) > 50) {
             $errors[] = 'A request cannot carry more than 50 actions';
         }
+
+        // A type whose approval PERFORMS something, raised with nothing to
+        // perform, is approved into a no-op that still reads "completed".
+        if (empty($actions) && !empty($this->templateActionCeiling($template))) {
+            $errors[] = 'This request type carries out an action when approved: choose what should happen';
+        }
+
+        // The carrier named on a handover owns its confirmation step, so it has
+        // to be one active person. Two different carriers in one request would
+        // leave the step to whichever came first and silently drop the other;
+        // an inactive one would leave the step with an owner who cannot act.
+        $carriers = [];
+        foreach ($actions as $action) {
+            if (($action['action_type'] ?? '') !== 'inventory.component.relocate') {
+                continue;
+            }
+            $raw = $action['payload']['handover_user_id'] ?? null;
+            if ($raw !== null && $raw !== '' && ctype_digit((string)$raw)) {
+                $carriers[(int)$raw] = true;
+            }
+        }
+        if (count($carriers) > 1) {
+            $errors[] = 'One request can name only one person to carry the hardware; raise a separate handover for each carrier';
+        } elseif (count($carriers) === 1 && !$this->userExists((int)key($carriers))) {
+            $errors[] = 'The person named to carry the hardware is not an active user';
+        }
+
         if (!empty($actions)) {
             // The ceiling is checked HERE as well as at approval, and not only
             // as a courtesy. Without it a request could be raised carrying an
@@ -226,7 +253,7 @@ class PipelineManager
             } elseif ($ownerId === false) {
                 $errors[] = "$label: assignee_id must be a user or role id";
             } elseif ($type === 'user' && !$this->userExists($ownerId)) {
-                $errors[] = "$label: assigned user not found";
+                $errors[] = "$label: assigned user not found or not active";
             } elseif ($type === 'role' && !$this->roleExists($ownerId)) {
                 $errors[] = "$label: assigned role not found";
             }
@@ -2790,9 +2817,14 @@ class PipelineManager
         return null;
     }
 
+    /**
+     * An ACTIVE user. Every caller is making a NEW assignment (a step owner, an
+     * override, a carrier, a reassignment), and a deactivated account can
+     * neither see nor complete the step it would be handed.
+     */
     private function userExists($userId)
     {
-        $stmt = $this->pdo->prepare("SELECT COUNT(*) FROM users WHERE id = ?");
+        $stmt = $this->pdo->prepare("SELECT COUNT(*) FROM users WHERE id = ? AND status = 'active'");
         $stmt->execute([$userId]);
         return $stmt->fetchColumn() > 0;
     }
