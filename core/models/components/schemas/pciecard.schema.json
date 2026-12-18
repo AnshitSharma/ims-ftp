@@ -42,6 +42,10 @@
         "m2_slots": {
             "type": "integer"
         },
+        "requires_bifurcation": {
+            "type": "string",
+            "$comment": "Slot split a passive multi-socket adapter needs (e.g. x4x4x4x4); read by storage.m2_capacity (IMS-06, 2026-12-19). Absent on adapters with their own PCIe switch."
+        },
         "max_capacity_TB": {
             "type": "integer",
             "$comment": "present on 2 of 15 records"
