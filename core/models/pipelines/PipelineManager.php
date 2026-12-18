@@ -2115,10 +2115,12 @@ class PipelineManager
             return ['valid' => false, 'errors' => [$message], 'parent_id' => null];
         };
 
-        if (!is_numeric($parentId) || (int)$parentId <= 0) {
+        // A whole positive id: is_numeric() let "12.7" through and the cast
+        // linked the request to #12.
+        $parentId = filter_var($parentId, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if ($parentId === false) {
             return $fail('parent_ticket_id must be a request id');
         }
-        $parentId = (int)$parentId;
 
         // REFUSE rather than quietly create an unlinked request. Code reaches
         // production ~20s after a save and seeders are applied by hand, so this

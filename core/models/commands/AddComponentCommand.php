@@ -598,6 +598,24 @@ final class AddComponentCommand extends BaseCommand
         return $row ? ['table' => $table, 'data' => $row] : null;
     }
 
+    /**
+     * The stock unit this command bound, after execute(): what a caller should
+     * report, rather than the unit some earlier, unlocked lookup guessed at.
+     * Null for a virtual build (no unit) or before execute().
+     *
+     * @return array{inventory_id:int, serial_number:?string}|null
+     */
+    public function boundUnit(): ?array
+    {
+        if (empty($this->resolvedInventoryRow['data']['ID'])) {
+            return null;
+        }
+        return [
+            'inventory_id'  => (int)$this->resolvedInventoryRow['data']['ID'],
+            'serial_number' => $this->resolvedInventoryRow['data']['SerialNumber'] ?? null,
+        ];
+    }
+
     /** The exact stock unit the caller named, or null. Digits only. */
     private function exactInventoryId(): ?int
     {

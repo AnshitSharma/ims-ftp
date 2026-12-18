@@ -533,7 +533,9 @@ function handleComponentOperations($module, $operation, $user) {
 
                     if ($row && $row['response_json'] !== null) {
                         $replay = json_decode($row['response_json'], true);
-                        send_json_response(1, 1, (int)$row['http_code'],
+                        // success follows the stored outcome: replaying an
+                        // all-refused batch (400) must not read as success.
+                        send_json_response((int)$row['http_code'] < 400 ? 1 : 0, 1, (int)$row['http_code'],
                             ucfirst($module) . " bulk add: replayed, this request was already processed",
                             is_array($replay) ? $replay : []);
                     }
@@ -630,8 +632,11 @@ function handleComponentOperations($module, $operation, $user) {
             $results = [];
             $succeeded = 0;
             foreach (array_values($ids) as $id) {
-                $componentId = (int)$id;
-                $entry = ['id' => $componentId, 'success' => false];
+                // Digits only: (int)"12abc" is 12, which deleted a unit the
+                // caller never named.
+                $isDigits = is_int($id) || (is_string($id) && ctype_digit(trim($id)));
+                $componentId = $isDigits ? (int)$id : 0;
+                $entry = ['id' => $isDigits ? $componentId : $id, 'success' => false];
                 if ($componentId <= 0) {
                     $entry['error'] = "Invalid component ID";
                     $results[] = $entry;
@@ -661,6 +666,78 @@ function handleComponentOperations($module, $operation, $user) {
             send_json_response($succeeded > 0 ? 1 : 0, 1, $code,
                 ucfirst($module) . " bulk delete: $succeeded of $total deleted", [
                     'total' => $total,
+                    'succeeded' => $succeeded,
+                    'failed' => $failed,
+                    'results' => $results
+                ]);
+            break;
+
+        case 'bulk-update':
+            // The list page's Bulk Update: status, site, flag on up to 100 units.
+            // Each unit goes through updateComponent(), so every rule a single
+            // edit obeys (column whitelist, status pair, in-use and racked
+            // guards, active site) applies per row; one refusal does not stop
+            // the rest. 'ids' as a JSON array or a comma-separated string.
+            $idsParam = $_POST['ids'] ?? '';
+            $ids = is_array($idsParam) ? $idsParam : json_decode((string)$idsParam, true);
+            if (!is_array($ids)) {
+                $ids = array_filter(array_map('trim', explode(',', (string)$idsParam)), 'strlen');
+            }
+            if (empty($ids)) {
+                send_json_response(0, 1, 400, "A non-empty list of component IDs is required in 'ids'");
+            }
+            if (count($ids) > 100) {
+                send_json_response(0, 1, 400, "Bulk update is limited to 100 components per request");
+            }
+
+            $updates = [];
+            foreach (['Status', 'Location', 'location_uuid', 'Flag'] as $field) {
+                if (isset($_POST[$field]) && trim((string)$_POST[$field]) !== '') {
+                    $updates[$field] = trim((string)$_POST[$field]);
+                }
+            }
+            if (empty($updates)) {
+                send_json_response(0, 1, 400, "Choose at least one field to update");
+            }
+            // Failed gets today's failure date; Available clears it. Dropped by
+            // the column whitelist on tables that have no FailDate.
+            if (isset($updates['Status'])) {
+                $updates['FailDate'] = $updates['Status'] === '0' ? date('Y-m-d') : '';
+            }
+
+            $results = [];
+            $succeeded = 0;
+            foreach (array_values($ids) as $id) {
+                $isDigits = is_int($id) || (is_string($id) && ctype_digit(trim($id)));
+                $componentId = $isDigits ? (int)$id : 0;
+                $entry = ['id' => $isDigits ? $componentId : $id, 'success' => false];
+                if ($componentId <= 0) {
+                    $entry['error'] = "Invalid component ID";
+                    $results[] = $entry;
+                    continue;
+                }
+                try {
+                    if (updateComponent($pdo, $module, $componentId, $updates, $user['id'])) {
+                        $entry['success'] = true;
+                        $succeeded++;
+                    } else {
+                        $entry['error'] = "Failed to update component";
+                    }
+                } catch (InvalidArgumentException $e) {
+                    $entry['error'] = $e->getMessage();
+                } catch (Exception $e) {
+                    error_log("Error bulk-updating $module component ID $componentId: " . $e->getMessage());
+                    $entry['error'] = "Failed to update component";
+                }
+                $results[] = $entry;
+            }
+
+            $total = count($results);
+            $failed = $total - $succeeded;
+            send_json_response($succeeded > 0 ? 1 : 0, 1, $succeeded > 0 ? 200 : 400,
+                ucfirst($module) . " bulk update: $succeeded of $total updated", [
+                    'total' => $total,
+                    'updated' => $succeeded,
                     'succeeded' => $succeeded,
                     'failed' => $failed,
                     'results' => $results

@@ -657,12 +657,32 @@ function handleRackDelete($pdo, $user) {
  * `start_u` for the direct placement this action has always done; that also
  * takes a server OUT of a bay, because a server is in one place.
  */
+/**
+ * A whole-number POST field, or null when absent/blank. Anything else is a 400:
+ * (int)"12abc" is 12 and (int)"1.9" is 1, which placed servers at positions
+ * nobody typed. [IMS-26]
+ */
+function rackIntParam($key) {
+    if (!isset($_POST[$key])) {
+        return null;
+    }
+    $raw = trim((string)$_POST[$key]);
+    if ($raw === '') {
+        return null;
+    }
+    if (!ctype_digit($raw)) {
+        send_json_response(0, 1, 400, "$key must be a whole number");
+    }
+    return (int)$raw;
+}
+
 function handleRackAssignServer($pdo, $user) {
     $rackUuid      = $_POST['rack_uuid'] ?? '';
     $configUuid    = $_POST['config_uuid'] ?? '';
     $enclosureUuid = trim($_POST['enclosure_uuid'] ?? '');
-    $slotIndex     = isset($_POST['slot_index']) && $_POST['slot_index'] !== '' ? (int)$_POST['slot_index'] : null;
-    $startU        = isset($_POST['start_u']) ? (int)$_POST['start_u'] : 0;
+    $slotIndex     = rackIntParam('slot_index');
+    $startU        = rackIntParam('start_u') ?? 0;
+    $uHeight       = rackIntParam('u_height');
 
     if (empty($configUuid)) {
         send_json_response(0, 1, 400, "config_uuid is required");
@@ -689,7 +709,7 @@ function handleRackAssignServer($pdo, $user) {
         'slot_index'     => $slotIndex,
         'location_uuid'  => $locationUuid !== '' ? $locationUuid : null,
         'start_u'        => $startU > 0 ? $startU : null,
-        'u_height'       => isset($_POST['u_height']) && $_POST['u_height'] !== '' ? (int)$_POST['u_height'] : null,
+        'u_height'       => $uHeight,
     ], [
         'user_id' => $user['id'],
         'reason'  => trim($_POST['reason'] ?? ''),

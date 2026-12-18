@@ -186,6 +186,7 @@ return [
         // they passed the ACL gate and fell through to "Invalid cpu operation".
         // Same class as the seven server-module entries removed 2026-08-31.
         'bulk-add' => '{module}.create',
+        'bulk-update' => '{module}.edit',
         'bulk-delete' => '{module}.delete',
     ],
 ];

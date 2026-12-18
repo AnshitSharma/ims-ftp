@@ -656,6 +656,45 @@ function getEditableComponentColumns($type) {
 }
 
 /**
+ * When a write names a site by location_uuid, the site must exist and be
+ * active, and the cached Location name is taken from that row rather than from
+ * whatever text the client sent beside it. A retired or mistyped uuid used to
+ * be stored as given, leaving a unit at a site nobody can pick or find.
+ *
+ * Only acts when the uuid is non-blank AND (on update) differs from the row's
+ * current one, so re-saving a unit already at a since-retired site still works.
+ *
+ * @throws InvalidArgumentException
+ */
+function applyActiveSite($pdo, array &$safeData, array $allowedCols, ?array $existing = null) {
+    $uuidCol = $allowedCols['location_uuid'] ?? null;
+    if ($uuidCol === null || !array_key_exists($uuidCol, $safeData)) {
+        return;
+    }
+    $uuid = trim((string)$safeData[$uuidCol]);
+    if ($uuid === '') {
+        return;
+    }
+    if ($existing !== null && $uuid === trim((string)($existing[$uuidCol] ?? ''))) {
+        return;
+    }
+    $stmt = $pdo->prepare("SELECT name, is_active FROM locations WHERE location_uuid = ? LIMIT 1");
+    $stmt->execute([$uuid]);
+    $site = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$site) {
+        throw new InvalidArgumentException("That site does not exist. Choose a site from the list.");
+    }
+    if ((int)$site['is_active'] !== 1) {
+        throw new InvalidArgumentException("The site '{$site['name']}' is retired. Choose an active site.");
+    }
+    $safeData[$uuidCol] = $uuid;
+    $nameCol = $allowedCols['location'] ?? null;
+    if ($nameCol !== null) {
+        $safeData[$nameCol] = $site['name'];
+    }
+}
+
+/**
  * Turn the form's "nothing" into NULL for the columns where '' is not a value.
  *
  * SerialNumber: UNIQUE, and MySQL allows many NULLs but only one ''.
@@ -943,6 +982,7 @@ function prepareComponentInsert($pdo, $type, $data) {
     // Derivation AND the {0,1} constraint now live in one shared helper so
     // update cannot drift from insert the way it had. [H-03 / F-10]
     applyComponentStatusPair($safeData, $allowedCols, null);
+    applyActiveSite($pdo, $safeData, $allowedCols, null);
 
     if (empty($safeData)) {
         throw new InvalidArgumentException("No valid fields provided for $type component");
@@ -1179,6 +1219,7 @@ function updateComponent($pdo, $type, $id, $data, $userId) {
             }
 
             applyComponentStatusPair($safeData, $allowedCols, $existing);
+            applyActiveSite($pdo, $safeData, $allowedCols, $existing);
 
             $columns = array_keys($safeData);
             foreach ($columns as $col) {

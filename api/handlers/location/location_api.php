@@ -602,6 +602,24 @@ function locationResyncAfterRename($pdo, $locationUuid) {
             $totals['configs']    += $r['configs'];
             $totals['components'] += $r['components'];
         }
+
+        // What no rack reaches: servers not in a rack (a staging room) and
+        // loose stock on a shelf. Both carry the site's uuid and a copy of its
+        // name, and kept showing the OLD name after a rename. [INV-RENAME]
+        if (SchemaHelper::hasColumn($pdo, 'server_configurations', 'location_uuid')) {
+            $upd = $pdo->prepare("UPDATE server_configurations SET location = ? WHERE location_uuid = ? AND NOT (location <=> ?)");
+            $upd->execute([$name, $locationUuid, $name]);
+            $totals['configs'] += $upd->rowCount();
+        }
+        foreach (VALID_COMPONENT_TYPES as $type) {
+            $table = getComponentTableName($type);
+            if (!SchemaHelper::hasColumn($pdo, $table, 'location_uuid')) {
+                continue;
+            }
+            $upd = $pdo->prepare("UPDATE `$table` SET Location = ? WHERE location_uuid = ? AND NOT (Location <=> ?)");
+            $upd->execute([$name, $locationUuid, $name]);
+            $totals['components'] += $upd->rowCount();
+        }
     } catch (Throwable $e) {
         error_log("locationResyncAfterRename error: " . $e->getMessage());
     }
@@ -650,6 +668,20 @@ function handleLocationDelete($pdo, $user) {
                 $pdo->rollBack();
             }
         };
+
+        // Moving everything onto a RETIRED site would park it where no form can
+        // pick it. Read under a lock so it cannot be retired between this check
+        // and the reassignment. [INV-RETIRED]
+        if ($reassignTo !== '') {
+            $target = $pdo->prepare("SELECT is_active, name FROM locations WHERE location_uuid = ? FOR UPDATE");
+            $target->execute([$reassignTo]);
+            $targetRow = $target->fetch(PDO::FETCH_ASSOC);
+            if (!$targetRow || (int)$targetRow['is_active'] !== 1) {
+                $rollback();
+                send_json_response(0, 1, 400, "Choose an active location to move everything to"
+                    . ($targetRow ? " — \"{$targetRow['name']}\" is retired." : '.'));
+            }
+        }
 
         if ($reassignTo !== '') {
             locationReassignReferences($pdo, $locationUuid, $reassignTo);

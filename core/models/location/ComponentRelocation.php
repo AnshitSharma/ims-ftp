@@ -136,7 +136,8 @@ class ComponentRelocation
 
             $fromUuid  = !empty($unit['location_uuid']) ? $unit['location_uuid'] : null;
             $fromName  = LocationResolver::locationName($pdo, $fromUuid);
-            $fromStore = $hasStore && !empty($unit['StoreLocation']) ? $unit['StoreLocation'] : null;
+            // trim() !== '' rather than !empty(): a shelf named "0" is a shelf.
+            $fromStore = $hasStore && trim((string)($unit['StoreLocation'] ?? '')) !== '' ? $unit['StoreLocation'] : null;
 
             // A no-op move must not write a movement row that records no
             // movement. Changing only the shelf within a site IS a move worth

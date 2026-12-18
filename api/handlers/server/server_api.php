@@ -803,7 +803,18 @@ function handleAddComponent($serverBuilder, $user) {
     if ($componentType === 'sfp') {
         $parentNicUuid = $_POST['parent_nic_uuid'] ?? null;
         // Accept both port_index and slot_position (alias for backward compatibility)
-        $portIndex = isset($_POST['port_index']) ? (int)$_POST['port_index'] : (isset($_POST['slot_position']) ? (int)$_POST['slot_position'] : null);
+        // Absent or blank means "pick a free port"; anything given must be a
+        // positive whole number. A bare (int) cast turned "abc" into 0 and so
+        // into auto-assign, silently ignoring the port the caller asked for. [IMS-27]
+        // The slot_position alias stays lenient: the builder always sends it,
+        // and for an SFP it is not always a number.
+        $rawPort = isset($_POST['port_index']) ? trim((string)$_POST['port_index']) : '';
+        if ($rawPort !== '' && (!ctype_digit($rawPort) || (int)$rawPort < 1)) {
+            send_json_response(0, 1, 400, "port_index must be a whole number, 1 or greater");
+        }
+        $aliasPort = isset($_POST['slot_position']) ? trim((string)$_POST['slot_position']) : '';
+        $portIndex = $rawPort !== '' ? (int)$rawPort
+            : (ctype_digit($aliasPort) && (int)$aliasPort > 0 ? (int)$aliasPort : null);
 
         // AUTO-RESOLVE THE PARENT NIC when the caller did not name one (2026-09-01).
         //
@@ -2311,16 +2322,22 @@ function handleImportVirtual($serverBuilder, $user) {
                 // inventory rows and naturally claims the next available unit.
                 require_once __DIR__ . '/../../../core/models/commands/AddComponentCommand.php';
                 $importQuantity = max(1, (int)($options['quantity'] ?? 1));
+                $boundSerials = [];
                 try {
                     for ($unit = 0; $unit < $importQuantity; $unit++) {
-                        (new AddComponentCommand(
+                        $importCommand = new AddComponentCommand(
                             $pdo,
                             $realConfigUuid,
                             $componentType,
                             $uuid,
                             $options,
                             (int)$user['id']
-                        ))->execute();
+                        );
+                        $importCommand->execute();
+                        $bound = $importCommand->boundUnit();
+                        if ($bound !== null) {
+                            $boundSerials[] = $bound['serial_number'];
+                        }
                     }
                     $addResult = ['success' => true];
                 } catch (CommandFailed $importFailure) {
@@ -2331,7 +2348,10 @@ function handleImportVirtual($serverBuilder, $user) {
                     $importedComponents[] = [
                         'component_type' => $componentType,
                         'uuid' => $uuid,
-                        'serial_number' => $availableComponent['SerialNumber'] ?? null,
+                        // What the command actually bound, under its lock -- the
+                        // lookup above is unlocked and may have named another unit.
+                        'serial_number' => $boundSerials[0] ?? null,
+                        'serial_numbers' => $boundSerials,
                         'status' => 'imported'
                     ];
                 } else {
