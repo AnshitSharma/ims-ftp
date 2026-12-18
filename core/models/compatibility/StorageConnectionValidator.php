@@ -1207,7 +1207,7 @@ class StorageConnectionValidator {
                     'priority' => 2,
                     'component' => 'M.2 to PCIe Adapter Card',
                     'reason' => 'Convert M.2 drives to PCIe slot',
-                    'example' => 'Supermicro AOM-SNG-4M2P (Quad M.2 adapter)'
+                    'example' => 'ASUS Hyper M.2 x16 Gen 4 (Quad M.2 adapter)'
                 ];
                 if (!$existing['chassis']) {
                     $recommendations[] = [
