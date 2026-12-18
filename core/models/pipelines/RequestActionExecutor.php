@@ -73,13 +73,16 @@ class RequestActionExecutor
             'label'    => 'Add a component to a server',
             'scope'    => 'server',
             'required' => ['config_uuid', 'component_type', 'component_uuid'],
-            'optional' => ['serial_number', 'slot_position', 'parent_nic_uuid', 'port_index', 'notes'],
+            // inventory_id (2026-12-18) names the exact stock unit going in.
+            'optional' => ['serial_number', 'inventory_id', 'slot_position', 'parent_nic_uuid', 'port_index', 'notes'],
         ],
         'server.component.remove' => [
             'label'    => 'Remove a component from a server',
             'scope'    => 'server',
             'required' => ['config_uuid', 'component_type', 'component_uuid'],
-            'optional' => ['serial_number', 'cascade'],
+            // inventory_id (2026-12-18) names the exact installed unit coming
+            // out; without it (or a serial) an ambiguous match is refused.
+            'optional' => ['serial_number', 'inventory_id', 'cascade'],
         ],
         'server.component.replace' => [
             'label'    => 'Replace a component in a server',
@@ -912,10 +915,16 @@ class RequestActionExecutor
             $errors[] = 'inventory_id must be numeric';
         }
 
-        if ($actionType === 'server.component.replace'
-            && isset($payload['old_inventory_id']) && $payload['old_inventory_id'] !== ''
-            && !ctype_digit((string)$payload['old_inventory_id'])) {
-            $errors[] = 'old_inventory_id must be numeric -- it names one physical unit, not a model';
+        $unitIdKeys = [
+            'server.component.add'     => ['inventory_id'],
+            'server.component.remove'  => ['inventory_id'],
+            'server.component.replace' => ['old_inventory_id', 'new_inventory_id'],
+        ];
+        foreach ($unitIdKeys[$actionType] ?? [] as $idKey) {
+            if (isset($payload[$idKey]) && $payload[$idKey] !== ''
+                && !ctype_digit((string)$payload[$idKey])) {
+                $errors[] = "$idKey must be numeric -- it names one physical unit, not a model";
+            }
         }
 
         if ($actionType === 'inventory.device.rack' || $actionType === 'inventory.device.unrack') {
@@ -978,7 +987,10 @@ class RequestActionExecutor
                     $payload['component_uuid'],
                     $this->optionalString($payload, 'serial_number'),
                     !empty($payload['cascade']),
-                    $actor
+                    $actor,
+                    null,
+                    $this->optionalInt($payload, 'inventory_id'),
+                    true
                 );
 
             case 'server.component.replace':
@@ -992,7 +1004,8 @@ class RequestActionExecutor
                     $this->addOptions($payload),
                     $actor,
                     null,
-                    $this->optionalInt($payload, 'old_inventory_id')
+                    $this->optionalInt($payload, 'old_inventory_id'),
+                    true
                 );
 
             case 'server.config.transition':
@@ -1037,7 +1050,7 @@ class RequestActionExecutor
     private function addOptions(array $payload)
     {
         $options = [];
-        foreach (['serial_number', 'new_inventory_id', 'slot_position', 'parent_nic_uuid', 'port_index', 'notes'] as $key) {
+        foreach (['serial_number', 'inventory_id', 'new_inventory_id', 'slot_position', 'parent_nic_uuid', 'port_index', 'notes'] as $key) {
             if (isset($payload[$key]) && $payload[$key] !== '') {
                 $options[$key] = $payload[$key];
             }

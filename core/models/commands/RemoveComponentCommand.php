@@ -68,8 +68,16 @@ final class RemoveComponentCommand extends BaseCommand
     private $targetRow;
     /** @var array[] pre-removal dependents (cascade subtree), resolved by buildTarget() */
     private $cascadeRows = [];
+    /**
+     * @var bool refuse, rather than take the first match, when neither an
+     * inventory id nor a serial is given and more than one installed unit of the
+     * model matches. Set by Request actions (decided 2026-12-18): the person who
+     * raised the request must say which unit, because freeing the wrong one
+     * leaves inventory saying a unit is on the shelf while it is in the server.
+     */
+    private $refuseAmbiguous;
 
-    public function __construct(PDO $pdo, string $configUuid, string $componentType, string $componentUuid, ?string $serialNumber = null, bool $cascade = false, $actor = 0, ?int $expectedRevision = null, ?int $inventoryId = null)
+    public function __construct(PDO $pdo, string $configUuid, string $componentType, string $componentUuid, ?string $serialNumber = null, bool $cascade = false, $actor = 0, ?int $expectedRevision = null, ?int $inventoryId = null, bool $refuseAmbiguous = false)
     {
         parent::__construct($pdo, $configUuid, $actor, $expectedRevision);
         $this->componentType = $componentType;
@@ -77,6 +85,7 @@ final class RemoveComponentCommand extends BaseCommand
         $this->serialNumber = $serialNumber;
         $this->cascade = $cascade;
         $this->inventoryId = $inventoryId;
+        $this->refuseAmbiguous = $refuseAmbiguous;
     }
 
     protected function trigger(): string
@@ -107,6 +116,7 @@ final class RemoveComponentCommand extends BaseCommand
     protected function buildTarget(TargetState $current, array $lockedRow): TargetState
     {
         $this->targetRow = null;
+        $matches = 0;
         foreach ($current->byType($this->componentType) as $row) {
             if ($row['spec_uuid'] !== $this->componentUuid) {
                 continue;
@@ -129,8 +139,22 @@ final class RemoveComponentCommand extends BaseCommand
             if (($row['inventory_table'] ?? null) === 'serverplatforminventory') {
                 continue;
             }
-            $this->targetRow = $row;
-            break;
+            $matches++;
+            if ($this->targetRow === null) {
+                $this->targetRow = $row;
+            }
+            if (!$this->refuseAmbiguous) {
+                break;
+            }
+        }
+        if ($this->refuseAmbiguous && $matches > 1
+            && $this->inventoryId === null && $this->serialNumber === null) {
+            throw new CommandFailed(
+                'ambiguous_unit',
+                "This server has $matches installed {$this->componentType} units of this model and the request "
+                . "does not say which one to remove. Pick the exact unit; a request already raised without one has to be rejected and raised again.",
+                409
+            );
         }
         if ($this->targetRow === null) {
             $serialInfo = $this->serialNumber ? " with SerialNumber '{$this->serialNumber}'" : '';

@@ -22,8 +22,9 @@ require_once __DIR__ . '/../location/LocationResolver.php';
  * of this migration (INV-2: validation has exactly one owner).
  *
  * OPTIONS vocabulary (per the pack's skim map of ServerBuilder 440-930):
- * serial_number, slot_position, parent_nic_uuid, port_index, override_used,
- * notes.
+ * serial_number, inventory_id, slot_position, parent_nic_uuid, port_index,
+ * override_used, notes. inventory_id (2026-12-18) names the exact stock unit
+ * and wins over serial_number.
  *
  * buildTarget() plans the slot (SlotPlanner) and resolves sfp->nic parent_id
  * BEFORE evaluate() runs, matching PcieSlotPlacementRule's own documented
@@ -148,6 +149,17 @@ final class AddComponentCommand extends BaseCommand
     private function resolveRealComponent(array $lockedRow): void
     {
         $this->resolvedInventoryRow = $this->lockAndCheckComponent();
+        if ($this->resolvedInventoryRow === null && $this->exactInventoryId() !== null) {
+            // A named unit that is gone (deleted, or not this model) is not a
+            // "not yet" a prerequisite can fix, so it must not use the deferrable
+            // error type below: picking a different unit would be exactly the
+            // silent substitution the id exists to prevent.
+            throw new CommandFailed(
+                'inventory_unit_not_found',
+                "The chosen unit (inventory #{$this->exactInventoryId()}) no longer exists as this model in stock.",
+                404
+            );
+        }
         if ($this->resolvedInventoryRow === null) {
             // 'inventory_component_not_found', NOT 'component_not_found': the
             // model is in the ims-data catalogue but NO UNIT of it exists in
@@ -542,7 +554,14 @@ final class AddComponentCommand extends BaseCommand
         $table = (new ServerBuilder($this->pdo))->getComponentInventoryTable($this->componentType);
 
         $serialNumber = $this->options['serial_number'] ?? null;
-        if ($serialNumber !== null) {
+        $exactId = $this->exactInventoryId();
+        if ($exactId !== null) {
+            $stmt = $this->pdo->prepare("
+                SELECT ID, UUID, SerialNumber, Status, ServerUUID, Location, RackPosition
+                FROM `$table` WHERE ID = ? AND UUID = ? FOR UPDATE
+            ");
+            $stmt->execute([$exactId, $this->componentUuid]);
+        } elseif ($serialNumber !== null) {
             $stmt = $this->pdo->prepare("
                 SELECT ID, UUID, SerialNumber, Status, ServerUUID, Location, RackPosition
                 FROM `$table` WHERE UUID = ? AND SerialNumber = ? FOR UPDATE
@@ -577,6 +596,16 @@ final class AddComponentCommand extends BaseCommand
         }
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
         return $row ? ['table' => $table, 'data' => $row] : null;
+    }
+
+    /** The exact stock unit the caller named, or null. Digits only. */
+    private function exactInventoryId(): ?int
+    {
+        $id = $this->options['inventory_id'] ?? null;
+        if ($id === null || $id === '') {
+            return null;
+        }
+        return ctype_digit((string)$id) ? (int)$id : null;
     }
 
     /** @return array{ok:bool, slot_ref:?string, error:?string, error_code:?string} */

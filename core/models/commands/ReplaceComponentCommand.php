@@ -61,8 +61,14 @@ final class ReplaceComponentCommand extends BaseCommand
     private $newSlotRef;
     /** @var bool the config is a sandbox/what-if build that must reserve no stock */
     private $isVirtual = false;
+    /**
+     * @var bool refuse, rather than take the first match, when neither an old
+     * inventory id nor an old serial is given and more than one installed unit
+     * of the model matches. Set by Request actions (decided 2026-12-18).
+     */
+    private $refuseAmbiguous;
 
-    public function __construct(PDO $pdo, string $configUuid, string $componentType, string $oldComponentUuid, ?string $oldSerialNumber, string $newComponentUuid, array $options = [], $actor = 0, ?int $expectedRevision = null, ?int $oldInventoryId = null)
+    public function __construct(PDO $pdo, string $configUuid, string $componentType, string $oldComponentUuid, ?string $oldSerialNumber, string $newComponentUuid, array $options = [], $actor = 0, ?int $expectedRevision = null, ?int $oldInventoryId = null, bool $refuseAmbiguous = false)
     {
         parent::__construct($pdo, $configUuid, $actor, $expectedRevision);
         $this->componentType = $componentType;
@@ -71,6 +77,7 @@ final class ReplaceComponentCommand extends BaseCommand
         $this->newComponentUuid = $newComponentUuid;
         $this->options = $options;
         $this->oldInventoryId = $oldInventoryId;
+        $this->refuseAmbiguous = $refuseAmbiguous;
     }
 
     protected function trigger(): string
@@ -110,6 +117,7 @@ final class ReplaceComponentCommand extends BaseCommand
         }
 
         $this->oldRow = null;
+        $matches = 0;
         foreach ($candidates as $row) {
             // The model is checked in BOTH modes. An inventory_id paired with the
             // wrong old_component_uuid is a malformed request, and honouring the
@@ -124,8 +132,21 @@ final class ReplaceComponentCommand extends BaseCommand
             } elseif ($this->oldSerialNumber !== null && $row['serial_number'] !== $this->oldSerialNumber) {
                 continue;
             }
-            $this->oldRow = $row;
-            break;
+            $matches++;
+            if ($this->oldRow === null) {
+                $this->oldRow = $row;
+            }
+            if (!$this->refuseAmbiguous) {
+                break;
+            }
+        }
+        if ($this->refuseAmbiguous && $matches > 1 && $byId === null && $this->oldSerialNumber === null) {
+            throw new CommandFailed(
+                'ambiguous_unit',
+                "This server has $matches installed {$this->componentType} units of this model and the request "
+                . "does not say which one to take out. Pick the exact unit; a request already raised without one has to be rejected and raised again.",
+                409
+            );
         }
         if ($this->oldRow === null) {
             if ($byId !== null) {
