@@ -4,6 +4,7 @@ require_once __DIR__ . '/../RuleInterface.php';
 require_once __DIR__ . '/../RuleResult.php';
 require_once __DIR__ . '/../Severity.php';
 require_once __DIR__ . '/../Trigger.php';
+require_once __DIR__ . '/../SlotPlanner.php';
 
 /**
  * RULE_MAP.md: dependency.blocked_removal (E). Legacy audit: ONLY nic->sfp
@@ -133,6 +134,20 @@ final class DependencyBlockedRemovalRule implements RuleInterface
             $dependents[] = $row;
         }
 
+        // Mechanism 4: what a CPU removal switches off (IMS-02 / IMS-09).
+        $cpuProblems = $this->cpuRemovalProblems($state);
+        if ($cpuProblems) {
+            $message = 'Removal blocked: ' . implode(' ', $cpuProblems['messages']);
+            if (!empty($dependents)) {
+                $message .= ' Other parts also depend on it.';
+            }
+            return new RuleResult($this->id(), $this->severity(), false, $message,
+                ['dependents' => array_map(function ($d) {
+                    return ['id' => $d['id'], 'component_type' => $d['component_type'], 'spec_uuid' => $d['spec_uuid']];
+                }, array_merge($cpuProblems['rows'], $dependents)),
+                    'recommendation' => 'In a Request, list these removals before the CPU removal: actions run in the order they are listed.']);
+        }
+
         if (!empty($dependents)) {
             // de-duplicate (a row could match both mechanisms in principle)
             $byId = [];
@@ -215,6 +230,76 @@ final class DependencyBlockedRemovalRule implements RuleInterface
         }
 
         return $stranded;
+    }
+
+    /**
+     * Mechanism 4 (IMS-02 / IMS-09, 2026-12-19): a CPU removal that switches off
+     * hardware still installed.
+     *
+     * On a multi-socket board each DIMM bank and some PCIe slots hang off one CPU.
+     * Removing a CPU used to pass whatever was left wired to it: the release went
+     * through, and the build only failed later at finalize (16 DIMMs where one CPU
+     * drives 12), or a card sat in a slot with no CPU behind it. Judged only when a
+     * CPU was removed and at least one remains -- taking out the last CPU is a
+     * teardown, and the DIMM rule already exempts a build with none.
+     *
+     * Live sweep before shipping (105 builds): 22 drafts/building builds hold more
+     * DIMMs than one of their two CPUs drives, so a CPU removal on them now asks for
+     * the memory to come out first; none has a card in a slot wired to CPU 2.
+     *
+     * @return array{rows: array[], messages: string[]}|array{} empty when nothing is switched off
+     */
+    private function cpuRemovalProblems(TargetState $state): array
+    {
+        $removedCpu = false;
+        foreach ($state->removed() as $r) {
+            if ($r['component_type'] === 'cpu') {
+                $removedCpu = true;
+                break;
+            }
+        }
+        $cpus = count($state->byType('cpu'));
+        if (!$removedCpu || $cpus < 1) {
+            return [];
+        }
+
+        $rows = [];
+        $messages = [];
+
+        foreach ($state->byResource('pcie_slot') as $slot) {
+            $absent = SlotPlanner::absentCpuFor($slot, $cpus);
+            if ($absent === null) {
+                continue;
+            }
+            foreach ($state->components() as $c) {
+                if ($c['slot_ref'] === $slot['slot_ref']
+                    && in_array($c['component_type'], ['nic', 'pciecard', 'hbacard', 'risercard'], true)) {
+                    $rows[] = $c;
+                    $messages[] = "the {$c['component_type']} in {$slot['slot_ref']} needs CPU $absent; move or remove it first.";
+                }
+            }
+        }
+
+        $dimmSlots = 0;
+        foreach ($state->byResource('dimm_slot') as $row) {
+            $dimmSlots += (int)$row['capacity'];
+        }
+        $sockets = 0;
+        foreach ($state->byResource('cpu_socket') as $row) {
+            $sockets += (int)$row['capacity'];
+        }
+        $dimms = $state->byType('ram');
+        if ($sockets > 0 && $cpus < $sockets) {
+            $usable = intdiv($dimmSlots * $cpus, $sockets);
+            if (count($dimms) > $usable) {
+                $excess = count($dimms) - $usable;
+                $rows = array_merge($rows, $dimms);
+                $messages[] = "with $cpus of $sockets CPUs left, only $usable of the board's $dimmSlots DIMM slots work and "
+                    . count($dimms) . " DIMMs are installed; remove $excess DIMM" . ($excess === 1 ? '' : 's') . ' first.';
+            }
+        }
+
+        return $messages ? ['rows' => $rows, 'messages' => $messages] : [];
     }
 
     private static function dataUtils(): DataExtractionUtilities

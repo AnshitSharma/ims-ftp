@@ -87,10 +87,47 @@ final class MemorySlotCountRule implements RuleInterface
                         'cpus' => $cpus, 'sockets' => $sockets,
                         'recommendation' => 'Install another CPU, or remove memory down to ' . $usable . ' modules.']);
             }
-            return new RuleResult($this->id(), $this->severity(), true,
+            return $this->capacityWarning($state) ?? new RuleResult($this->id(), $this->severity(), true,
                 "RAM count $count within the $usable slots usable with $cpus of $sockets CPUs");
         }
 
-        return new RuleResult($this->id(), $this->severity(), true, "RAM count $count within slot capacity $capacity");
+        return $this->capacityWarning($state)
+            ?? new RuleResult($this->id(), $this->severity(), true, "RAM count $count within slot capacity $capacity");
+    }
+
+    /**
+     * IMS-18 (2026-12-19): installed memory above the board's stated maximum.
+     *
+     * A WARNING, never a block: memory.max_capacity_TB is the vendor's headline figure
+     * for the largest supported modules, and a wrong catalogue number must not refuse
+     * a real build. 26 boards carry no figure, and then nothing is said. Swept across
+     * all 105 live builds first: none is over.
+     */
+    private function capacityWarning(TargetState $state): ?RuleResult
+    {
+        require_once __DIR__ . '/../../shared/DataExtractionUtilities.php';
+        static $dataUtils = null;
+        $dataUtils = $dataUtils ?? new DataExtractionUtilities();
+
+        $boards = $state->byType('motherboard');
+        $board = $boards ? $dataUtils->getMotherboardByUUID($boards[0]['spec_uuid']) : null;
+        $maxTb = is_array($board) ? ($board['memory']['max_capacity_TB'] ?? null) : null;
+        if (!is_numeric($maxTb) || (float)$maxTb <= 0) {
+            return null;
+        }
+        $maxGb = (int)round((float)$maxTb * 1024);
+
+        $installedGb = 0;
+        foreach ($state->byType('ram') as $ram) {
+            $spec = $dataUtils->getRAMByUUID($ram['spec_uuid']);
+            $installedGb += is_array($spec) ? (int)($spec['capacity_GB'] ?? 0) : 0;
+        }
+        if ($installedGb <= $maxGb) {
+            return null;
+        }
+        return new RuleResult('memory.max_capacity', Severity::WARNING, false,
+            "Installed memory ({$installedGb} GB) is above the board's stated maximum of {$maxGb} GB",
+            ['installed_gb' => $installedGb, 'max_gb' => $maxGb,
+                'recommendation' => 'Check the board supports these modules at this size, or fit smaller ones.']);
     }
 }

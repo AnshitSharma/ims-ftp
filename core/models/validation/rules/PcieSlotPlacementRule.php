@@ -79,6 +79,8 @@ final class PcieSlotPlacementRule implements RuleInterface
         // card in a slot the build no longer has, validated clean. A placed card's
         // slot must exist among this build's providers and hold that card alone.
         $held = [];
+        $cpus = count($state->byType('cpu'));
+        $deadSlot = null;
         foreach (['nic', 'pciecard', 'risercard', 'hbacard'] as $type) {
             foreach ($state->byType($type) as $component) {
                 if ($component['slot_ref'] === null || $this->occupiesNoSlot($type, $component)) {
@@ -94,6 +96,10 @@ final class PcieSlotPlacementRule implements RuleInterface
                 foreach ($state->byResource($resource) as $row) {
                     if ($row['slot_ref'] === $slotRef) {
                         $exists = true;
+                        $absentCpu = SlotPlanner::absentCpuFor($row, $cpus);
+                        if ($absentCpu !== null && $deadSlot === null) {
+                            $deadSlot = ['component' => $component, 'type' => $type, 'slot_ref' => $slotRef, 'cpu' => $absentCpu];
+                        }
                         break;
                     }
                 }
@@ -114,6 +120,26 @@ final class PcieSlotPlacementRule implements RuleInterface
                             'recommendation' => 'Move one of the cards to a free slot.']);
                 }
                 $held[$key] = $component['id'];
+            }
+        }
+
+        // A card in a slot wired to a CPU this build does not have (IMS-02, 2026-12-19).
+        // Swept across all 105 live builds first: none carries one. It blocks a
+        // finalize and an operation on that card; any other add only warns, so a build
+        // that somehow got here can still be corrected rather than frozen.
+        $deadSlotResult = null;
+        if ($deadSlot !== null) {
+            $subject = $state->subject();
+            $severity = ($subject !== null && $subject['id'] !== $deadSlot['component']['id'])
+                ? Severity::WARNING
+                : $this->severity();
+            $deadSlotResult = new RuleResult($this->id(), $severity, false,
+                "A {$deadSlot['type']} is in {$deadSlot['slot_ref']}, which is wired to CPU {$deadSlot['cpu']}, and that CPU is not installed",
+                ['component_id' => $deadSlot['component']['id'], 'component_type' => $deadSlot['type'],
+                    'slot_ref' => $deadSlot['slot_ref'], 'cpu_socket' => $deadSlot['cpu'], 'installed_cpus' => $cpus,
+                    'recommendation' => "Install CPU {$deadSlot['cpu']}, or move the card to a slot wired to an installed CPU."]);
+            if ($severity !== Severity::WARNING) {
+                return $deadSlotResult;
             }
         }
 
@@ -148,6 +174,9 @@ final class PcieSlotPlacementRule implements RuleInterface
             }
         }
 
+        if ($deadSlotResult !== null) {
+            return $deadSlotResult; // the warning above; nothing below failed
+        }
         return new RuleResult($this->id(), $this->severity(), true, 'All cards have a slot of their own');
     }
 

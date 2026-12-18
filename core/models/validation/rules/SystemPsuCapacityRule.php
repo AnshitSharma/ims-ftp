@@ -56,7 +56,7 @@ final class SystemPsuCapacityRule implements RuleInterface
     {
         $psuRows = $state->byResource('psu_watt');
         if (empty($psuRows)) {
-            return new RuleResult($this->id(), $this->severity(), true, 'No chassis PSU wattage to budget against');
+            return $this->unknownBudget($state);
         }
 
         $capacity = 0;
@@ -76,5 +76,40 @@ final class SystemPsuCapacityRule implements RuleInterface
         return new RuleResult($this->id(), $this->severity(), true,
             "PSU capacity OK ({$consumed}W of {$usable}W usable, {$capacity}W rated)",
             ['rated_watts' => $capacity, 'usable_watts' => $usable, 'consumed_watts' => $consumed]);
+    }
+
+    /**
+     * No PSU wattage to budget against (IMS-11, 2026-12-19).
+     *
+     * This used to pass in silence, so a build on a chassis the catalogue gives no PSU
+     * figure for read as "power OK". Now it says the budget is unknown, as a WARNING:
+     * a catalogue gap is never a reason to refuse a build. A blade or modular node
+     * (FC630 in its FX2 enclosure) has no PSU of its own -- the enclosure powers it --
+     * so for those the pass stays, with the reason. Live sweep before shipping: 24
+     * builds have no figure, 16 of them FC630 nodes; the other 8 now show the warning.
+     */
+    private function unknownBudget(TargetState $state): RuleResult
+    {
+        $chassisRows = $state->byType('chassis');
+        if (empty($chassisRows)) {
+            return new RuleResult($this->id(), $this->severity(), true, 'No chassis PSU wattage to budget against');
+        }
+
+        require_once __DIR__ . '/../../shared/DataExtractionUtilities.php';
+        static $dataUtils = null;
+        $dataUtils = $dataUtils ?? new DataExtractionUtilities();
+        $spec = $dataUtils->getChassisSpecifications($chassisRows[0]['spec_uuid']);
+        $kind = is_array($spec)
+            ? strtolower(($spec['type'] ?? '') . ' ' . ($spec['chassis_type'] ?? '') . ' ' . ($spec['form_factor'] ?? ''))
+            : '';
+        if (preg_match('/blade|modular|node|sled/', $kind)) {
+            return new RuleResult($this->id(), $this->severity(), true,
+                'Powered by its enclosure: a blade or modular node has no PSU of its own to budget');
+        }
+
+        $name = is_array($spec) ? trim(($spec['brand'] ?? '') . ' ' . ($spec['model'] ?? '')) : '';
+        return new RuleResult($this->id(), Severity::WARNING, false,
+            'Power budget unknown: the catalogue has no PSU wattage for ' . ($name !== '' ? "the $name chassis" : 'this chassis'),
+            ['recommendation' => 'Add the PSU wattage to the chassis spec so the power draw can be checked.']);
     }
 }

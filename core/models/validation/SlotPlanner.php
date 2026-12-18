@@ -77,6 +77,35 @@ final class SlotPlanner
     }
 
     /**
+     * The CPU a board slot is wired to, when it is NOT installed (IMS-02, 2026-12-19).
+     *
+     * A board pcie_slot row carries cpu_socket only when the catalogue declares one
+     * (SR645, R730, R750xs today); a slot wired to socket 2 is dead on a one-CPU build.
+     * getPcieSlotLedger() already hid such slots from the slot list while the planner
+     * still saved cards into them. A build with no CPU yet counts as one: every build
+     * ends with at least one, so the CPU 1 slots stay usable while a draft is assembled.
+     *
+     * @return int|null the absent socket number, or null when the slot is live
+     */
+    public static function absentCpuFor(array $providerRow, int $installedCpus): ?int
+    {
+        if (!isset($providerRow['cpu_socket']) || !is_numeric($providerRow['cpu_socket'])) {
+            return null;
+        }
+        $socket = (int)$providerRow['cpu_socket'];
+        return $socket > max(1, $installedCpus) ? $socket : null;
+    }
+
+    /** @param array[] $rows provider rows @return array[] rows whose CPU is installed */
+    private static function withoutDeadSlots(TargetState $state, array $rows): array
+    {
+        $cpus = count($state->byType('cpu'));
+        return array_values(array_filter($rows, function ($row) use ($cpus) {
+            return self::absentCpuFor($row, $cpus) === null;
+        }));
+    }
+
+    /**
      * @param string $resource 'pcie_slot' (regular cards/nic/hba) or
      *                         'riser_slot' (riser cards themselves)
      * @param string|null $cardWidth from extractCardWidth(), or null if unparseable
@@ -99,7 +128,7 @@ final class SlotPlanner
         }
 
         $compatibleWidths = self::SLOT_COMPATIBILITY[$cardWidth] ?? [$cardWidth];
-        $free = self::withoutExcluded($state->freeSlots($resource), $excludeSlotRefs);
+        $free = self::withoutDeadSlots($state, self::withoutExcluded($state->freeSlots($resource), $excludeSlotRefs));
 
         foreach ($compatibleWidths as $width) {
             foreach ($free as $row) {
@@ -138,6 +167,13 @@ final class SlotPlanner
         }
         if ($target === null) {
             return ['ok' => false, 'slot_ref' => null, 'error' => "Slot $manualSlotRef does not exist", 'error_code' => 'invalid_slot'];
+        }
+
+        $absentCpu = self::absentCpuFor($target, count($state->byType('cpu')));
+        if ($absentCpu !== null) {
+            return ['ok' => false, 'slot_ref' => null,
+                'error' => "Slot $manualSlotRef is wired to CPU $absentCpu, which is not installed",
+                'error_code' => 'slot_cpu_absent'];
         }
 
         $free = self::withoutExcluded($state->freeSlots($resource), $excludeSlotRefs);
