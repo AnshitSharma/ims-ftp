@@ -66,6 +66,17 @@ final class PcieSlotPlacementRule implements RuleInterface
             return new RuleResult($this->id(), $this->severity(), true, 'No motherboard -- slot assignment skipped');
         }
 
+        // A riser the board does not list (IMS-05). An ERROR returns at once; a WARNING
+        // waits until the placement checks below have had their say.
+        $riserWarning = null;
+        $riserResult = $this->riserFit($state);
+        if ($riserResult !== null) {
+            if ($riserResult->severity() !== Severity::WARNING) {
+                return $riserResult;
+            }
+            $riserWarning = $riserResult;
+        }
+
         // Slots handed out EARLIER IN THIS PASS. TargetState::freeSlots() only knows
         // what is persisted, so without this every unplaced card was offered the same
         // free slot and N cards all "fit" a board with one slot -- the rule reported
@@ -177,7 +188,67 @@ final class PcieSlotPlacementRule implements RuleInterface
         if ($deadSlotResult !== null) {
             return $deadSlotResult; // the warning above; nothing below failed
         }
+        if ($riserWarning !== null) {
+            return $riserWarning;
+        }
         return new RuleResult($this->id(), $this->severity(), true, 'All cards have a slot of their own');
+    }
+
+    /**
+     * A riser must be one the board lists (IMS-05, 2026-12-19).
+     *
+     * Boards name their risers in `supported_riser_models`, free text that matches the
+     * riser catalogue's model names only some of the time ("Dell PowerEdge R630 Riser 2"
+     * vs "PowerEdge R630 Riser 2"), so nothing read it and any riser of the right width
+     * handed out its slots on any board. `supported_riser_uuids`, written beside those
+     * names from the catalogue on 2026-12-19, is the id link this reads. A board with no
+     * id list is not judged: its listed risers are not in the catalogue, so an empty
+     * answer would mean "nothing known", not "nothing fits".
+     *
+     * Swept across all 105 live builds first: every fitted riser on a board with an id
+     * list is on it. Blocks a finalize and the add of that riser; any other add warns.
+     */
+    private function riserFit(TargetState $state): ?RuleResult
+    {
+        $boards = $state->byType('motherboard');
+        $board = $this->dataUtils->getMotherboardByUUID($boards[0]['spec_uuid']);
+        if (!is_array($board)) {
+            return null;
+        }
+        $allowed = [];
+        $collect = function ($node) use (&$collect, &$allowed) {
+            if (!is_array($node)) {
+                return;
+            }
+            if (isset($node['supported_riser_uuids']) && is_array($node['supported_riser_uuids'])) {
+                foreach ($node['supported_riser_uuids'] as $u) {
+                    $allowed[strtolower((string)$u)] = true;
+                }
+            }
+            foreach ($node as $child) {
+                $collect($child);
+            }
+        };
+        $collect($board['expansion_slots'] ?? []);
+        if (!$allowed) {
+            return null;
+        }
+
+        $subject = $state->subject();
+        foreach ($state->byType('risercard') as $riser) {
+            if (isset($allowed[strtolower((string)$riser['spec_uuid'])]) || $this->isPlatformOwned($riser)) {
+                continue;
+            }
+            $spec = $this->dataUtils->getRiserCardByUUID($riser['spec_uuid']);
+            $riserName = is_array($spec) ? ($spec['model'] ?? 'This riser') : 'This riser';
+            $boardName = $board['model'] ?? 'this board';
+            $severity = ($subject !== null && $subject['id'] !== $riser['id']) ? Severity::WARNING : $this->severity();
+            return new RuleResult($this->id(), $severity, false,
+                "$riserName is not one of the risers the $boardName supports",
+                ['component_id' => $riser['id'], 'component_type' => 'risercard', 'spec_uuid' => $riser['spec_uuid'],
+                    'recommendation' => "Fit a riser made for this server. If this one does fit, add its UUID to the board's supported_riser_uuids in the catalogue."]);
+        }
+        return null;
     }
 
     /** Onboard NICs and platform-owned parts never take an expansion slot. */
