@@ -101,6 +101,91 @@ final class StorageM2CapacityRule implements RuleInterface
                 ['count' => $m2Count, 'capacity' => $capacity]);
         }
 
+        $split = $this->splitShortfall($state);
+        if ($split['lost'] > 0 && $m2Count > $capacity - $split['lost']) {
+            $usable = $capacity - $split['lost'];
+            $a = $split['cannot'][0];
+            $subject = $state->subject();
+            $severity = ($subject === null || $subject['component_type'] === 'storage' || $subject['id'] === $a['row']['id'])
+                ? $this->severity()
+                : Severity::WARNING;
+            return new RuleResult($this->id(), $severity, false,
+                "The {$a['model']} in {$a['slot']} needs the slot split {$a['mode']}, which this board's slot cannot do, "
+                . "so only 1 of its {$a['sockets']} M.2 sockets works: $m2Count M.2 drives, $usable usable",
+                ['count' => $m2Count, 'capacity' => $usable, 'listed_capacity' => $capacity, 'adapter_id' => $a['row']['id'],
+                    'slot_ref' => $a['slot'],
+                    'recommendation' => 'Move the adapter to a slot that can split its lanes, or use an adapter with its own PCIe switch.']);
+        }
+        if ($split['unknownExtra'] > 0 && $m2Count > $capacity - $split['unknownExtra']) {
+            $a = $split['unknown'][0];
+            return new RuleResult($this->id(), Severity::WARNING, false,
+                "Check that {$a['slot']} is set to {$a['mode']} in the BIOS: the {$a['model']} needs it for its "
+                . "{$a['sockets']} M.2 sockets, and the catalogue does not record whether this slot can split",
+                ['count' => $m2Count, 'capacity' => $capacity, 'adapter_id' => $a['row']['id'], 'slot_ref' => $a['slot'],
+                    'recommendation' => 'Without the split only the first drive on the adapter is seen.']);
+        }
+
         return new RuleResult($this->id(), $this->severity(), true, "M.2 count $m2Count within capacity $capacity");
+    }
+
+    /**
+     * M.2 sockets lost to slots that cannot split their lanes (IMS-06, 2026-12-19).
+     *
+     * A passive multi-socket adapter gives each drive its own x4 link only when the slot
+     * is bifurcated (x4x4x4x4); without it the host sees the first drive alone. The
+     * catalogue counted every socket regardless. Judged only for a card whose spec says
+     * `requires_bifurcation` (an adapter with its own PCIe switch needs none), placed in a
+     * board slot. The slot's `bifurcation_support` decides: false loses all but one
+     * socket; true keeps them; null or absent -- and every riser-provided slot, whose
+     * risers record nothing -- is unknown, which only ever warns.
+     *
+     * Live sweep before shipping: the only false-slot cases were 13 DS220 / Thor02
+     * drafts whose false had no source; those entries are null (unknown) as of the same
+     * day, so they warn and nothing blocks.
+     *
+     * @return array{lost:int, unknownExtra:int, cannot:array[], unknown:array[]}
+     */
+    private function splitShortfall(TargetState $state): array
+    {
+        $out = ['lost' => 0, 'unknownExtra' => 0, 'cannot' => [], 'unknown' => []];
+        $boards = $state->byType('motherboard');
+        $board = $boards ? $this->dataUtils->getMotherboardByUUID($boards[0]['spec_uuid']) : null;
+        $entries = [];
+        if (is_array($board)) {
+            // Same running index ResourceCatalog::motherboardPcieSlotRows() gives pcie_N_xW.
+            $index = 1;
+            foreach ((array)($board['expansion_slots']['pcie_slots'] ?? []) as $entry) {
+                $count = is_numeric($entry['count'] ?? null) ? (int)$entry['count'] : 0;
+                for ($i = 0; $i < $count; $i++) {
+                    $entries[$index++] = $entry;
+                }
+            }
+        }
+
+        foreach ($state->byType('pciecard') as $card) {
+            if ($card['slot_ref'] === null) {
+                continue;
+            }
+            $spec = $this->dataUtils->getPCIeCardByUUID($card['spec_uuid']);
+            $mode = is_array($spec) ? ($spec['requires_bifurcation'] ?? null) : null;
+            $sockets = is_array($spec) && is_numeric($spec['m2_slots'] ?? null) ? (int)$spec['m2_slots'] : 0;
+            if (!is_string($mode) || trim($mode) === '' || $sockets < 2) {
+                continue;
+            }
+            $support = null;
+            if (preg_match('/^pcie_(\d+)_x\d+$/', (string)$card['slot_ref'], $m) && isset($entries[(int)$m[1]])) {
+                $support = $entries[(int)$m[1]]['bifurcation_support'] ?? null;
+            }
+            $info = ['row' => $card, 'model' => $spec['model'] ?? 'M.2 adapter', 'slot' => $card['slot_ref'],
+                'mode' => $mode, 'sockets' => $sockets];
+            if ($support === false) {
+                $out['lost'] += $sockets - 1;
+                $out['cannot'][] = $info;
+            } elseif ($support !== true) {
+                $out['unknownExtra'] += $sockets - 1;
+                $out['unknown'][] = $info;
+            }
+        }
+        return $out;
     }
 }
