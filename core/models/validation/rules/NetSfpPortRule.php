@@ -61,6 +61,7 @@ final class NetSfpPortRule implements RuleInterface
     public function evaluate(TargetState $state): RuleResult
     {
         $portsSeenPerParent = [];
+        $protocolWarning = null;
 
         foreach ($state->byType('sfp') as $sfp) {
             if ($sfp['parent_id'] === null) {
@@ -114,6 +115,27 @@ final class NetSfpPortRule implements RuleInterface
                                 'port' => $sfp['slot_ref'], 'nic_port_count' => $portCount]);
                     }
                 }
+            }
+
+            // The module must speak the NIC's protocol (IMS-07, 2026-12-19). A 16G Fibre
+            // Channel optic fits an SFP+ cage, so the cage check below passed it in an
+            // Ethernet NIC, where it never links. A module with no `protocols` recorded
+            // is not judged. No SFP sat in any live build when this shipped, but it
+            // still blocks only the operation on that module, so a build carrying one
+            // can be corrected instead of frozen.
+            $mismatch = $this->protocolMismatch($sfpSpec, $nicSpec);
+            if ($mismatch !== null) {
+                $subject = $state->subject();
+                $severity = ($subject !== null && $subject['id'] !== $sfp['id']) ? Severity::WARNING : $failSeverity;
+                $result = new RuleResult($this->id(), $severity, false,
+                    "SFP module {$sfp['id']} is a {$mismatch['sfp']} optic and NIC {$parentNic['id']} is {$mismatch['nic']}, so the link will not come up",
+                    ['sfp_id' => $sfp['id'], 'nic_id' => $parentNic['id'], 'sfp_protocols' => $mismatch['sfp_list'],
+                        'nic_protocols' => $mismatch['nic_list'],
+                        'recommendation' => 'Use an optic made for ' . $mismatch['nic'] . ', or keep this one for a ' . $mismatch['sfp'] . ' adapter.']);
+                if ($severity !== Severity::WARNING) {
+                    return $result;
+                }
+                $protocolWarning = $protocolWarning ?? $result;
             }
 
             $nicPortType = is_array($nicSpec) ? ($nicSpec['port_type'] ?? null) : null;
@@ -172,7 +194,40 @@ final class NetSfpPortRule implements RuleInterface
             }
         }
 
+        if ($protocolWarning !== null) {
+            return $protocolWarning;
+        }
         return new RuleResult($this->id(), $this->severity(), true, 'All SFP ports valid');
+    }
+
+    const PROTOCOL_NAMES = ['ethernet' => 'Ethernet', 'fc' => 'Fibre Channel', 'infiniband' => 'InfiniBand'];
+
+    /**
+     * The module's `protocols` against the NIC's (IMS-07). Every NIC in the catalogue is
+     * an Ethernet adapter -- FCoE cards included, which carry Fibre Channel over Ethernet
+     * optics -- so a NIC spec without `protocols` counts as Ethernet. A module without
+     * `protocols` is unknown and never judged.
+     *
+     * @return array|null null when they share a protocol (or the module's is unknown)
+     */
+    private function protocolMismatch($sfpSpec, $nicSpec): ?array
+    {
+        $sfpList = is_array($sfpSpec) && is_array($sfpSpec['protocols'] ?? null)
+            ? array_map('strtolower', $sfpSpec['protocols']) : [];
+        if (!$sfpList) {
+            return null;
+        }
+        $nicList = is_array($nicSpec) && is_array($nicSpec['protocols'] ?? null)
+            ? array_map('strtolower', $nicSpec['protocols']) : ['ethernet'];
+        if (array_intersect($sfpList, $nicList)) {
+            return null;
+        }
+        $name = function (array $list) {
+            return implode(' / ', array_map(function ($p) {
+                return self::PROTOCOL_NAMES[$p] ?? $p;
+            }, $list));
+        };
+        return ['sfp' => $name($sfpList), 'nic' => $name($nicList), 'sfp_list' => $sfpList, 'nic_list' => $nicList];
     }
 
     /**
