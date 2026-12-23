@@ -11,12 +11,9 @@
  *   drift silently.
  *
  * WHERE THE DATA COMES FROM
- *   SpecRepository, which reads component_models when that table exists and the spec files
- *   otherwise. That fallback is the point: this endpoint works the moment the code deploys,
- *   before anyone runs the seeder, and gets faster afterwards without changing behaviour.
- *   When the table IS present the same query could be pushed into SQL with the FULLTEXT index
- *   -- worth doing once there are thousands of models; at 378 the in-memory scan is ~1 ms and
- *   SQL would mean two ranking implementations that have to agree.
+ *   The spec files, always. The component_models table is not read here or anywhere else, so
+ *   rebuilding it (spec-build) changes no answer. Searching it in SQL is worth doing only once
+ *   there are thousands of models; the in-memory scan takes about a millisecond.
  *
  * RANKING
  *   Deliberately simple and explained, because an unexplained ranking is one nobody can fix:

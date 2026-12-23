@@ -8,7 +8,7 @@
 function handleSearchOperations($operation, $user) {
     global $pdo;
 
-    if (!hasPermission($pdo, 'search.use', $user['id'])) {
+    if (!hasPermission($pdo, 'search.global', $user['id'])) {
         send_json_response(0, 1, 403, "Insufficient permissions for search operations");
     }
 
@@ -20,9 +20,9 @@ function handleSearchOperations($operation, $user) {
         // indexed catalogue instead of scanning every inventory table.
 
         // JSON-010: type-ahead over MODELS, so the browser stops downloading and parsing the
-        // whole 536 KB spec catalogue to populate a picker. Gated on the same search.use
+        // whole 536 KB spec catalogue to populate a picker. Gated on the same search.global
         // check performed above -- it exposes catalogue data plus unit counts, both of which
-        // the existing list endpoints already return to a search.use holder, so it needs no
+        // the existing list endpoints already return to a search.global holder, so it needs no
         // permission of its own and no ACL seeder.
         case 'models':
             $query = $_GET['q'] ?? $_POST['q'] ?? '';
