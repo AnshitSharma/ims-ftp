@@ -16,6 +16,24 @@ class NICPortTracker {
     private $pdo;
     private $componentDataService;
 
+    /**
+     * A controller card whose outside ports are SFP cages (a Fibre Channel HBA), read as
+     * the port fields a network card has. Null for every other controller: SAS cards
+     * with outside ports use SFF connectors, which take no module.
+     */
+    public static function controllerPorts($hbaSpec): ?array
+    {
+        if (!is_array($hbaSpec) || (int)($hbaSpec['external_ports'] ?? 0) < 1
+            || !preg_match('/^\s*(Q?SFP(?:\+|28|56)?)(?![A-Z0-9])/i', (string)($hbaSpec['connector_type'] ?? ''), $m)) {
+            return null;
+        }
+        $spec = ['ports' => (int)$hbaSpec['external_ports'], 'port_type' => strtoupper($m[1])];
+        if (stripos((string)($hbaSpec['protocol'] ?? ''), 'fibre channel') !== false) {
+            $spec['protocols'] = ['fc'];
+        }
+        return $spec;
+    }
+
     public function __construct($pdo) {
         $this->pdo = $pdo;
         $this->componentDataService = ComponentDataService::getInstance();

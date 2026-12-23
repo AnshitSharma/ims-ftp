@@ -948,6 +948,7 @@ class ServerBuilder {
 
         $engine = new ValidationEngine();
         $results = [];
+        $this->buildBlockers = [];
 
         foreach ($candidates as $candidate) {
             $specUuid = $candidate['UUID'] ?? null;
@@ -1031,7 +1032,13 @@ class ServerBuilder {
 
     /** Try each candidate parent NIC; first pass wins, else report the last failure. */
     private function evaluateSfpCandidate($engine, $current, array $baselineFailed, array $row, $parentNicUuid) {
+        require_once __DIR__ . '/../compatibility/NICPortTracker.php';
         $nics = $current->byType('nic');
+        foreach ($current->byType('hbacard') as $hba) {
+            if (NICPortTracker::controllerPorts($this->dataUtils->getHBACardByUUID($hba['spec_uuid'])) !== null) {
+                $nics[] = $hba;
+            }
+        }
 
         $parentIds = [];
         foreach ($nics as $nic) {
@@ -1089,12 +1096,19 @@ class ServerBuilder {
      * exactly as the add button already accepts it, with the block landing at finalize.
      * @return array{compatible:bool,reason:string,warnings:string[]}
      */
+    /** Messages of the build's own faults that would refuse every add; see build_blockers. */
+    private $buildBlockers = [];
+
     private function verdictToListingResult($verdict, array $baselineFailed) {
         $blocking = [];
         $warnings = [];
 
         foreach ($verdict->failures() as $failure) {
             if (isset($baselineFailed[$failure->ruleId() . '|' . $failure->severity()])) {
+                if ($failure->severity() === Severity::ERROR) {
+                    // Not this part's fault, but the add is refused all the same.
+                    $this->buildBlockers[$failure->ruleId()] = $failure->message();
+                }
                 continue; // same rule AND same severity in the baseline: not this candidate's fault
             }
             if ($failure->severity() === Severity::ERROR) {
@@ -1666,6 +1680,7 @@ class ServerBuilder {
                 'compatible_components' => $allCompatibleComponents,
                 'compatible_models' => $compatibleModels,
                 'total_compatible_models' => count($compatibleModels),
+                'build_blockers' => array_values($this->buildBlockers),
                 'incompatible_components' => $incompatibleOnly,
                 'totals' => [
                     'compatible_and_available' => count($compatibleAndAvailable),
@@ -2187,6 +2202,11 @@ class ServerBuilder {
                 // Regular component NIC: get port count from NIC JSON
                 $dataService = ComponentDataService::getInstance();
                 $nicSpecs = $dataService->getComponentSpecifications('nic', $nicUuid);
+                if (!is_array($nicSpecs)) {
+                    // Not a network card: a Fibre Channel controller has SFP ports as well.
+                    require_once __DIR__ . '/../compatibility/NICPortTracker.php';
+                    $nicSpecs = NICPortTracker::controllerPorts($dataService->getComponentSpecifications('hbacard', $nicUuid));
+                }
                 $portCount = (int)($nicSpecs['ports'] ?? 0);
                 $portSpec = is_array($nicSpecs) ? $nicSpecs : [];
             }

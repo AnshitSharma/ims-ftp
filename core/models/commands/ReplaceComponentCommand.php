@@ -262,7 +262,7 @@ final class ReplaceComponentCommand extends BaseCommand
 
         $parentId = null;
         if ($this->componentType === 'sfp' && !empty($this->options['parent_nic_uuid'])) {
-            foreach ($withoutOld->byType('nic') as $nic) {
+            foreach (array_merge($withoutOld->byType('nic'), $withoutOld->byType('hbacard')) as $nic) {
                 if ($nic['spec_uuid'] !== $this->options['parent_nic_uuid']) {
                     continue;
                 }

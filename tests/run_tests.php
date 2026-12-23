@@ -29,6 +29,7 @@ const NEEDS_CATALOGUE = [
     'unit/compatibility/storage_bay_placement_test.php',
     'unit/replace_component_test.php',
     'unit/rules/catalogue_slots_test.php',
+    'unit/rules/hardware_limits_test.php',
     'unit/rules/cpu_generation_rule_test.php',
     'unit/rules/cpu_rules_test.php',
     'unit/rules/dependency_rule_test.php',

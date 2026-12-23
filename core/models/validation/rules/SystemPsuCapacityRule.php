@@ -32,6 +32,9 @@ final class SystemPsuCapacityRule implements RuleInterface
     /** Matches checkPowerCompatibilityDetailed()'s 85% continuous-ceiling budget. */
     const USABLE_FRACTION = 0.85;
 
+    /** Usual draw of a part whose catalogue entry has no figure. Only ever warns. */
+    const TYPICAL_WATTS = ['ram' => 5, 'storage' => 8, 'nic' => 12, 'hbacard' => 12, 'pciecard' => 12];
+
     public function id(): string
     {
         return 'system.psu_capacity';
@@ -73,9 +76,68 @@ final class SystemPsuCapacityRule implements RuleInterface
                 ['rated_watts' => $capacity, 'usable_watts' => $usable, 'consumed_watts' => $consumed, 'over_by' => $consumed - $usable]);
         }
 
+        [$missing, $allowance] = self::withoutFigure($state);
+        $details = ['rated_watts' => $capacity, 'usable_watts' => $usable, 'consumed_watts' => $consumed,
+            'parts_without_figure' => $missing, 'typical_watts_for_those' => $allowance];
+        if ($missing > 0 && ($consumed === 0 || $consumed + $allowance > $usable)) {
+            return new RuleResult($this->id(), Severity::WARNING, false,
+                "Power draw is not fully known: {$consumed}W counted, and $missing part(s) have no power figure (about {$allowance}W more). "
+                . "The chassis can supply {$usable}W",
+                $details + ['recommendation' => 'Check the real power draw before this server goes live.']);
+        }
+
         return new RuleResult($this->id(), $this->severity(), true,
-            "PSU capacity OK ({$consumed}W of {$usable}W usable, {$capacity}W rated)",
-            ['rated_watts' => $capacity, 'usable_watts' => $usable, 'consumed_watts' => $consumed]);
+            "PSU capacity OK ({$consumed}W of {$usable}W usable, {$capacity}W rated)"
+            . ($missing > 0 ? "; $missing part(s) have no power figure, about {$allowance}W more" : ''),
+            $details);
+    }
+
+    /**
+     * What the known figures add up to, for showing beside a build.
+     *
+     * @return array{total_watts:int, parts_without_figure:int, typical_watts_for_those:int}
+     */
+    public static function draw(TargetState $state): array
+    {
+        $capacity = 0;
+        foreach ($state->byResource('psu_watt') as $row) {
+            $capacity += (int)$row['capacity'];
+        }
+        [$missing, $allowance] = self::withoutFigure($state);
+        return [
+            'total_watts' => $capacity - $state->poolBalance('psu_watt'),
+            'parts_without_figure' => $missing,
+            'typical_watts_for_those' => $allowance,
+        ];
+    }
+
+    /** @return int[] [parts counted as 0 W above, their usual draw together] */
+    private static function withoutFigure(TargetState $state): array
+    {
+        require_once __DIR__ . '/../../config/ResourceCatalog.php';
+        static $catalog = null;
+        $catalog = $catalog ?? new ResourceCatalog();
+        $missing = 0;
+        $watts = 0;
+        foreach (self::TYPICAL_WATTS as $type => $typical) {
+            foreach ($state->byType($type) as $part) {
+                if (strpos((string)$part['spec_uuid'], 'onboard-') === 0) {
+                    continue; // part of the board
+                }
+                try {
+                    $figures = array_filter($catalog->consumes($type, $part['spec_uuid']), static function ($row) {
+                        return $row['resource'] === 'psu_watt' && $row['amount'] > 0;
+                    });
+                } catch (\Throwable $e) {
+                    $figures = [];
+                }
+                if (!$figures) {
+                    $missing++;
+                    $watts += $typical;
+                }
+            }
+        }
+        return [$missing, $watts];
     }
 
     /**

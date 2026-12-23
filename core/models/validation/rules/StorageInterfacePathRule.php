@@ -148,6 +148,12 @@ final class StorageInterfacePathRule implements RuleInterface
                         'recommendation' => self::NVME_RECOMMENDATION . ' This is not enforced until validate/finalize.',
                     ]);
             }
+            if ($unpathed === 0 && ($subject['component_type'] ?? null) === 'storage') {
+                $shortfall = $this->nvmeShortfall($state);
+                if ($shortfall !== null) {
+                    return $shortfall;
+                }
+            }
             if ($unpathed === 0) {
                 return new RuleResult($this->id(), $this->severity(), true,
                     'Storage connection paths are judged at validate/finalize, not per add (legacy parity)');
@@ -176,6 +182,11 @@ final class StorageInterfacePathRule implements RuleInterface
                 ]);
         }
 
+        // A SAS card with outside ports only counted as a path until 2026-12-24, so a
+        // build resting on one is warned, not refused.
+        $externalOnly = !$hasSasHba && $this->hasSasCapableHba($state, true);
+        $sasWarning = null;
+
         foreach ($state->byType('storage') as $storage) {
             $spec = $this->dataUtils->getStorageByUUID($storage['spec_uuid']);
             if (!is_array($spec)) {
@@ -197,6 +208,14 @@ final class StorageInterfacePathRule implements RuleInterface
                 continue;
             }
 
+            if ($externalOnly) {
+                $sasWarning = new RuleResult($this->id(), Severity::WARNING, false,
+                    'SAS drives have no inside connection: the SAS card in this build has outside ports only',
+                    ['storage_id' => $storage['id'], 'interface' => $interface,
+                        'recommendation' => 'Add a SAS card with inside ports, or use a chassis whose backplane supports SAS.']);
+                break;
+            }
+
             return new RuleResult($this->id(), $this->severity(), false,
                 'SAS storage requires SAS HBA card OR chassis with SAS backplane',
                 ['storage_id' => $storage['id'], 'interface' => $interface]);
@@ -215,7 +234,96 @@ final class StorageInterfacePathRule implements RuleInterface
                 ]);
         }
 
+        if ($sasWarning !== null) {
+            return $sasWarning;
+        }
+        $shortfall = $this->nvmeShortfall($state);
+        if ($shortfall !== null) {
+            return $shortfall;
+        }
+
         return new RuleResult($this->id(), $this->severity(), true, 'All storage has a viable connection path');
+    }
+
+    /**
+     * More NVMe drives than the known connections can hold. A warning, never a refusal:
+     * the counts come from the catalogue and a real server may have an extra cable kit.
+     *
+     * Connections are the board's U.2 ports, tri-mode controller ports (four lanes a
+     * drive) and the chassis bays wired for NVMe. An "optional NVMe backplane" is not
+     * known to be fitted, so its bays are named but not counted.
+     */
+    private function nvmeShortfall(TargetState $state): ?RuleResult
+    {
+        $drives = count($this->nvmeDrives($state));
+        if ($drives === 0) {
+            return null;
+        }
+
+        $known = 0;
+        foreach ($state->byType('motherboard') as $board) {
+            $spec = $this->dataUtils->getMotherboardByUUID($board['spec_uuid']);
+            $known += is_array($spec) ? (int)($spec['storage']['nvme']['u2_slots']['count'] ?? 0) : 0;
+        }
+        foreach ($state->byType('hbacard') as $hba) {
+            $spec = $this->dataUtils->getHBACardByUUID($hba['spec_uuid']);
+            if (is_array($spec) && stripos((string)($spec['protocol'] ?? ''), 'nvme') !== false) {
+                if (!is_numeric($spec['internal_ports'] ?? null)) {
+                    return null; // no count to compare with
+                }
+                $known += intdiv((int)$spec['internal_ports'], 4);
+            }
+        }
+        foreach ($state->byType('pciecard') as $card) {
+            $spec = $this->dataUtils->getPCIeCardByUUID($card['spec_uuid']);
+            if (is_array($spec) && !empty($spec['support_u2'])) {
+                return null; // the catalogue gives no port count for U.2 adapter cards
+            }
+        }
+
+        $optional = false;
+        foreach ($state->byType('chassis') as $chassis) {
+            $spec = $this->dataUtils->getChassisSpecifications($chassis['spec_uuid']);
+            $backplane = is_array($spec) && is_array($spec['backplane'] ?? null) ? $spec['backplane'] : [];
+            if (!empty($backplane['nvme_via_optional_backplane'])) {
+                $optional = true;
+            } elseif (!empty($backplane['supports_nvme'])) {
+                $bays = $this->nvmeBays($spec, $backplane);
+                if ($bays === null) {
+                    return null; // every bay takes NVMe: storage.bay_capacity counts those
+                }
+                $known += $bays;
+            }
+        }
+
+        if ($drives <= $known) {
+            return null;
+        }
+        return new RuleResult($this->id(), Severity::WARNING, false,
+            "$drives NVMe drives, but only $known known NVMe connection(s) in this build"
+            . ($optional ? ' unless the optional NVMe backplane is fitted' : ''),
+            ['nvme_drives' => $drives, 'known_connections' => $known, 'optional_backplane' => $optional,
+                'recommendation' => $optional
+                    ? 'Check that the NVMe backplane is fitted in this chassis.'
+                    : 'Check how the drives are connected, or add a tri-mode controller.']);
+    }
+
+    /** Bays wired for NVMe, or null when the chassis sets no limit. */
+    private function nvmeBays(array $spec, array $backplane): ?int
+    {
+        if (is_numeric($backplane['nvme_bays'] ?? null)) {
+            return (int)$backplane['nvme_bays'];
+        }
+        if (empty($backplane['nvme_on_rear_bays_only'])) {
+            return null;
+        }
+        $rear = 0;
+        foreach ($spec['drive_bays']['bay_configuration'] ?? [] as $group) {
+            if (stripos((string)($group['position'] ?? ''), 'rear') !== false) {
+                $rear += (int)($group['count'] ?? 0);
+            }
+        }
+        return $rear > 0 ? $rear : null;
     }
 
     const NVME_RECOMMENDATION = 'Use a chassis whose backplane supports NVMe, a board with U.2 ports, '
@@ -264,14 +372,16 @@ final class StorageInterfacePathRule implements RuleInterface
      * field, so a missing `protocol` means an unreadable spec, not a
      * non-SAS card; such a card is not counted as a path.
      */
-    private function hasSasCapableHba(TargetState $state): bool
+    private function hasSasCapableHba(TargetState $state, bool $includeExternalOnly = false): bool
     {
         foreach ($state->byType('hbacard') as $hba) {
             $spec = $this->dataUtils->getHBACardByUUID($hba['spec_uuid']);
             if (!is_array($spec)) {
                 continue;
             }
-            if (stripos((string)($spec['protocol'] ?? ''), 'sas') !== false) {
+            // No inside port means no way to reach a drive in this chassis.
+            $externalOnly = isset($spec['internal_ports']) && (int)$spec['internal_ports'] === 0;
+            if (stripos((string)($spec['protocol'] ?? ''), 'sas') !== false && ($includeExternalOnly || !$externalOnly)) {
                 return true;
             }
         }
@@ -317,19 +427,7 @@ final class StorageInterfacePathRule implements RuleInterface
      */
     private function unpathedNvme(TargetState $state): array
     {
-        $drives = [];
-        foreach ($state->byType('storage') as $storage) {
-            $spec = $this->dataUtils->getStorageByUUID($storage['spec_uuid']);
-            if (!is_array($spec)) {
-                continue;
-            }
-            $formFactor = strtolower((string)($spec['form_factor'] ?? ''));
-            if (stripos((string)($spec['interface'] ?? ''), 'nvme') === false
-                || strpos($formFactor, 'm.2') !== false) {
-                continue;
-            }
-            $drives[] = ['row' => $storage, 'uses_bays' => $this->usesChassisBays($formFactor)];
-        }
+        $drives = $this->nvmeDrives($state);
         if (empty($drives)) {
             return [];
         }
@@ -392,5 +490,24 @@ final class StorageInterfacePathRule implements RuleInterface
         }
 
         return true;
+    }
+
+    /** @return array[] NVMe drives other than M.2: {row, uses_bays} */
+    private function nvmeDrives(TargetState $state): array
+    {
+        $drives = [];
+        foreach ($state->byType('storage') as $storage) {
+            $spec = $this->dataUtils->getStorageByUUID($storage['spec_uuid']);
+            if (!is_array($spec)) {
+                continue;
+            }
+            $formFactor = strtolower((string)($spec['form_factor'] ?? ''));
+            if (stripos((string)($spec['interface'] ?? ''), 'nvme') === false
+                || strpos($formFactor, 'm.2') !== false) {
+                continue;
+            }
+            $drives[] = ['row' => $storage, 'uses_bays' => $this->usesChassisBays($formFactor)];
+        }
+        return $drives;
     }
 }

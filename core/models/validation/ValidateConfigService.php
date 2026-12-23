@@ -132,7 +132,20 @@ final class ValidateConfigService
             'last_validated' => date('Y-m-d H:i:s'),
             'warnings'       => self::warningEntries($verdict),
             'errors'         => $errors,
+            'power'          => self::power($state),
         ];
+    }
+
+    /** Power for the summary, or null when it cannot be worked out: never a made-up 0. */
+    private static function power($state): ?array
+    {
+        try {
+            require_once __DIR__ . '/rules/SystemPsuCapacityRule.php';
+            return SystemPsuCapacityRule::draw($state);
+        } catch (\Throwable $e) {
+            error_log('ValidateConfigService::power: ' . $e->getMessage());
+            return null;
+        }
     }
 
     /**

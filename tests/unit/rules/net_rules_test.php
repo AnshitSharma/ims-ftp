@@ -44,7 +44,10 @@ check('R8 sfp-1g-into-sfpplus (H5): 1G SFP into SFP+ cage passes (backward-compa
 
 echo "-- net.sfp_port -- staged/unassigned SFP allowed (TP-4A) --\n";
 $staged = new TargetState([sfpRow(1, SFP_10G, null, null)]);
-check('SFP with no parent_id at all: passes (staged workflow)', (new NetSfpPortRule())->evaluate($staged)->passed() === true);
+$looseResult = (new NetSfpPortRule())->evaluate($staged);
+check('SFP with no parent_id at all: the whole-build check warns, never refuses', !$looseResult->passed() && $looseResult->severity() === Severity::WARNING);
+$adding = new TargetState([sfpRow(1, SFP_10G, null, null)], null, 1);
+check('SFP with no parent_id at all: adding it passes (staged workflow)', (new NetSfpPortRule())->evaluate($adding)->passed() === true);
 
 echo "-- net.sfp_port -- parent_id referencing a nonexistent NIC blocks --\n";
 $danglingParent = new TargetState([sfpRow(1, SFP_10G, 999, 'port_1')]); // parent_id 999 doesn't exist in state

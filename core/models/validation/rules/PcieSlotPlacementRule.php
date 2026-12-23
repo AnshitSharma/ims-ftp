@@ -92,6 +92,8 @@ final class PcieSlotPlacementRule implements RuleInterface
         $held = [];
         $cpus = count($state->byType('cpu'));
         $deadSlot = null;
+        $unmapped = null;
+        $cpuSockets = $this->cpuSockets($state);
         foreach (['nic', 'pciecard', 'risercard', 'hbacard'] as $type) {
             foreach ($state->byType($type) as $component) {
                 if ($component['slot_ref'] === null || $this->occupiesNoSlot($type, $component)) {
@@ -110,6 +112,10 @@ final class PcieSlotPlacementRule implements RuleInterface
                         $absentCpu = SlotPlanner::absentCpuFor($row, $cpus);
                         if ($absentCpu !== null && $deadSlot === null) {
                             $deadSlot = ['component' => $component, 'type' => $type, 'slot_ref' => $slotRef, 'cpu' => $absentCpu];
+                        }
+                        if ($unmapped === null && $cpus > 0 && $cpus < $cpuSockets && !isset($row['cpu_socket'])
+                            && $this->isOnBoard($state, $row)) {
+                            $unmapped = ['component' => $component, 'type' => $type, 'slot_ref' => $slotRef];
                         }
                         break;
                     }
@@ -191,7 +197,32 @@ final class PcieSlotPlacementRule implements RuleInterface
         if ($riserWarning !== null) {
             return $riserWarning;
         }
+        // The catalogue does not say which CPU feeds this slot, and one CPU is missing.
+        // Unknown is not wrong, so it is only ever told, and not on another part's add.
+        $subject = $state->subject();
+        if ($unmapped !== null && ($subject === null || $subject['id'] === $unmapped['component']['id'])) {
+            return new RuleResult($this->id(), Severity::WARNING, false,
+                "Not known which CPU feeds {$unmapped['slot_ref']}: the {$unmapped['type']} there will not work if it is a CPU $cpuSockets slot, and only $cpus of $cpuSockets CPUs are installed",
+                ['component_id' => $unmapped['component']['id'], 'component_type' => $unmapped['type'],
+                    'slot_ref' => $unmapped['slot_ref'], 'installed_cpus' => $cpus, 'cpu_sockets' => $cpuSockets,
+                    'recommendation' => 'Check the slot in the server manual, or install the other CPU.']);
+        }
         return new RuleResult($this->id(), $this->severity(), true, 'All cards have a slot of their own');
+    }
+
+    private function cpuSockets(TargetState $state): int
+    {
+        $boards = $state->byType('motherboard');
+        $spec = $boards ? $this->dataUtils->getMotherboardByUUID($boards[0]['spec_uuid']) : null;
+        $count = is_array($spec) ? ($spec['socket']['count'] ?? 1) : 1;
+        return is_numeric($count) ? (int)$count : 1;
+    }
+
+    /** True for a slot the board itself has; a slot on a riser follows its riser. */
+    private function isOnBoard(TargetState $state, array $slot): bool
+    {
+        $owner = $state->find($slot['owner_component_id'] ?? null);
+        return $owner !== null && $owner['component_type'] === 'motherboard';
     }
 
     /**

@@ -80,6 +80,41 @@ final class PcieLaneBudgetRule implements RuleInterface
                 ['budget' => $capacity, 'used' => $used, 'over_by' => -$balance, 'cause' => $cause]);
         }
 
-        return new RuleResult($this->id(), $this->severity(), true, "PCIe lane budget OK (balance $balance)");
+        // Most NVMe entries give no lane width, and those cost nothing above. Counted at the
+        // usual x4 they may not fit. A warning only: a switched backplane shares lanes.
+        $unstated = $this->nvmeWithoutWidth($state);
+        if ($unstated > 0 && !empty($state->byType('cpu')) && $balance < $unstated * 4) {
+            return new RuleResult($this->id(), Severity::WARNING, false,
+                "PCIe lanes may run short: $unstated NVMe drive(s) have no lane width in the catalogue, and at x4 each they need "
+                . ($unstated * 4) . " lanes where $balance are left",
+                ['balance' => $balance, 'drives_without_width' => $unstated,
+                    'recommendation' => 'Fine when the drives share lanes through a switched backplane; otherwise add a CPU or use fewer cards.']);
+        }
+
+        return new RuleResult($this->id(), $this->severity(), true, "PCIe lane budget OK (balance $balance)"
+            . ($unstated > 0 ? ", not counting $unstated NVMe drive(s) with no lane width in the catalogue" : ''));
+    }
+
+    /** NVMe drives outside M.2 whose entry states no lanes, so ResourceCatalog charges none. */
+    private function nvmeWithoutWidth(TargetState $state): int
+    {
+        require_once __DIR__ . '/../../shared/DataExtractionUtilities.php';
+        static $dataUtils = null;
+        $dataUtils = $dataUtils ?? new DataExtractionUtilities();
+        $count = 0;
+        foreach ($state->byType('storage') as $drive) {
+            $spec = $dataUtils->getStorageByUUID($drive['spec_uuid']);
+            $interface = is_array($spec) ? (string)($spec['interface'] ?? '') : '';
+            if (stripos($interface, 'nvme') === false && stripos($interface, 'pcie') === false) {
+                continue;
+            }
+            $formFactor = strtolower((string)($spec['form_factor'] ?? ''));
+            if (strpos($formFactor, 'm.2') !== false || strpos($formFactor, 'm2') !== false
+                || preg_match('/x\d+/i', $interface) || is_numeric($spec['pcie_lanes'] ?? null)) {
+                continue;
+            }
+            $count++;
+        }
+        return $count;
     }
 }

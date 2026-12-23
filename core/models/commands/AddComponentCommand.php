@@ -247,7 +247,7 @@ final class AddComponentCommand extends BaseCommand
     /**
      * config_components.id of the row this unit hangs off, or null.
      *
-     * Today only an SFP has one: its parent NIC. The resolved value is now carried
+     * Today only an SFP has one: the network or Fibre Channel card it sits in. The resolved value is now carried
      * through to apply() and PERSISTED. It previously existed only for evaluate()'s
      * benefit and was dropped at the insert (a hardcoded 'parent_id' => null), which
      * meant NetSfpPortRule saw every SFP as unparented and took its
@@ -259,7 +259,7 @@ final class AddComponentCommand extends BaseCommand
         if ($this->componentType !== 'sfp' || empty($this->options['parent_nic_uuid'])) {
             return null;
         }
-        foreach ($current->byType('nic') as $nic) {
+        foreach (array_merge($current->byType('nic'), $current->byType('hbacard')) as $nic) {
             // parent_nic_id is the card's config_components id: it tells twins apart.
             if ($nic['spec_uuid'] === $this->options['parent_nic_uuid']
                 && (empty($this->options['parent_nic_id']) || (int)$nic['id'] === (int)$this->options['parent_nic_id'])) {
@@ -268,7 +268,9 @@ final class AddComponentCommand extends BaseCommand
                 return is_int($nic['id']) && $nic['id'] > 0 ? $nic['id'] : null;
             }
         }
-        return null;
+        // Saving it with no parent would hide the mistake: the module reads as loose.
+        throw new CommandFailed('parent_card_not_installed',
+            'The card named for this SFP module is not installed in this server', 409);
     }
 
     /**

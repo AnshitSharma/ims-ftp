@@ -105,7 +105,7 @@ class BuildAffordances {
             $options[$type] = $pcieOption;
         }
 
-        $options['sfp'] = $this->sfpOption($networkConfig);
+        $options['sfp'] = $this->sfpOption($networkConfig, $components);
         $options['caddy'] = $this->caddyOption($components);
 
         $this->stampRequired($options);
@@ -207,7 +207,7 @@ class BuildAffordances {
      * Onboard NICs carry the cage in `connector` (sourced from the motherboard
      * spec); add-in NICs carry it in `port_type`.
      */
-    private function sfpOption(array $networkConfig) {
+    private function sfpOption(array $networkConfig, array $components = []) {
         $nics = $networkConfig['nics'] ?? [];
 
         $cageCount = 0;
@@ -235,6 +235,23 @@ class BuildAffordances {
                 }
             }
             $freePorts += max(0, count($sfpPorts) - $occupied);
+        }
+
+        // Fibre Channel controllers have SFP ports too.
+        foreach ($components['hbacard'] ?? [] as $hba) {
+            $ports = NICPortTracker::controllerPorts(
+                ComponentDataService::getInstance()->getComponentSpecifications('hbacard', (string)($hba['uuid'] ?? $hba['component_uuid'] ?? ''))
+            );
+            if ($ports === null) {
+                continue;
+            }
+            $cageCount++;
+            $totalPorts += $ports['ports'];
+            $rowId = (int)($hba['config_component_id'] ?? 0);
+            $occupied = count(array_filter($components['sfp'] ?? [], static function ($sfp) use ($rowId) {
+                return $rowId > 0 && (int)($sfp['parent_component_id'] ?? 0) === $rowId;
+            }));
+            $freePorts += max(0, $ports['ports'] - $occupied);
         }
 
         if ($cageCount === 0) {

@@ -824,12 +824,19 @@ function handleAddComponent($serverBuilder, $user) {
         // import, which must not copy them), and an onboard port is very often the
         // only place an SFP can go.
         require_once __DIR__ . '/../../../core/models/config/ConfigReadRouter.php';
+        require_once __DIR__ . '/../../../core/models/compatibility/NICPortTracker.php';
         $nicRows = [];
         $takenPorts = [];
         $configRowForSfp = ServerConfiguration::loadByUuid($pdo, $configUuid);
         $installedRows = $configRowForSfp ? ConfigReadRouter::components($serverBuilder, $pdo, $configRowForSfp->getData()) : [];
         foreach ($installedRows as $entry) {
             if ($entry['component_type'] === 'nic' && !empty($entry['component_uuid'])) {
+                $nicRows[(int)$entry['config_component_id']] = $entry['component_uuid'];
+            } elseif ($entry['component_type'] === 'hbacard' && !empty($entry['component_uuid'])
+                && NICPortTracker::controllerPorts(
+                    ComponentDataService::getInstance()->getComponentSpecifications('hbacard', $entry['component_uuid'])
+                ) !== null) {
+                // A Fibre Channel card holds modules in its ports like a network card does.
                 $nicRows[(int)$entry['config_component_id']] = $entry['component_uuid'];
             } elseif ($entry['component_type'] === 'sfp' && $entry['port_index'] !== null) {
                 $takenPorts[(int)($entry['parent_component_id'] ?? 0)][$entry['port_index']] = true;
@@ -841,7 +848,7 @@ function handleAddComponent($serverBuilder, $user) {
         $parentNicId = ctype_digit((string)($_POST['parent_nic_id'] ?? '')) ? (int)$_POST['parent_nic_id'] : null;
         if ($parentNicId !== null) {
             if (!isset($nicRows[$parentNicId]) || (!empty($parentNicUuid) && $nicRows[$parentNicId] !== $parentNicUuid)) {
-                send_json_response(0, 1, 400, "That network card is not installed in this server");
+                send_json_response(0, 1, 400, "That card is not installed in this server, or has no SFP ports");
             }
             $parentNicUuid = $nicRows[$parentNicId];
         } else {
@@ -1587,8 +1594,11 @@ function handleGetConfiguration($serverBuilder, $user) {
                 'total_components' => $details['total_components'],
                 'component_counts' => $details['component_counts'],
                 'power_consumption' => [
-                    'total_watts' => $details['power_consumption']['total_watts'] ?? 0,
-                    'total_with_overhead_watts' => $details['power_consumption']['total_with_overhead_watts'] ?? 0
+                    // Catalogue figures of the installed parts; null means not known.
+                    // The parts with no figure are counted apart, never as 0 W.
+                    'total_watts' => $currentValidation['power']['total_watts'] ?? null,
+                    'parts_without_figure' => $currentValidation['power']['parts_without_figure'] ?? null,
+                    'typical_watts_for_those' => $currentValidation['power']['typical_watts_for_those'] ?? null
                 ]
             ],
             'hardware' => [
@@ -2822,6 +2832,8 @@ function handleGetCompatible($serverBuilder, $user) {
             'data' => [
                 'config_uuid' => $configUuid,
                 'component_type' => $componentType,
+                // Faults the build already has that refuse every add until they are put right.
+                'build_blockers' => $result['build_blockers'] ?? [],
                 'compatible_components' => $result['compatible_components'],
                 // JSON-001: the same answer grouped by MODEL, added alongside the per-unit
                 // list rather than replacing it. 53 compatible RAM units on a live build are

@@ -62,14 +62,25 @@ final class NetSfpPortRule implements RuleInterface
     {
         $portsSeenPerParent = [];
         $protocolWarning = null;
+        $loose = [];
 
         foreach ($state->byType('sfp') as $sfp) {
             if ($sfp['parent_id'] === null) {
-                continue; // staged/unassigned -- allowed (TP-4A)
+                $loose[] = $sfp['id']; // staged/unassigned -- allowed (TP-4A), told below
+                continue;
             }
 
             $parentNic = $state->find($sfp['parent_id']);
-            if ($parentNic === null || $parentNic['component_type'] !== 'nic') {
+            $isController = $parentNic !== null && $parentNic['component_type'] === 'hbacard';
+            $controllerPorts = $isController
+                ? NICPortTracker::controllerPorts($this->dataUtils->getHBACardByUUID($parentNic['spec_uuid'])) : null;
+            $card = $isController ? 'controller card' : 'NIC';
+            if ($isController && $controllerPorts === null) {
+                return new RuleResult($this->id(), $this->severity(), false,
+                    "SFP module {$sfp['id']} is recorded in a controller card that has no SFP ports",
+                    ['sfp_id' => $sfp['id'], 'hba_id' => $parentNic['id']]);
+            }
+            if ($parentNic === null || (!$isController && $parentNic['component_type'] !== 'nic')) {
                 return new RuleResult($this->id(), $this->severity(), false,
                     "Parent NIC not found in configuration for SFP {$sfp['id']}",
                     ['sfp_id' => $sfp['id']]);
@@ -79,7 +90,7 @@ final class NetSfpPortRule implements RuleInterface
                 $key = $parentNic['id'] . '|' . $sfp['slot_ref'];
                 if (isset($portsSeenPerParent[$key])) {
                     return new RuleResult($this->id(), $this->severity(), false,
-                        "Port {$sfp['slot_ref']} on NIC {$parentNic['id']} is already occupied",
+                        "Port {$sfp['slot_ref']} on $card {$parentNic['id']} is already occupied",
                         ['sfp_id' => $sfp['id'], 'nic_id' => $parentNic['id'], 'port' => $sfp['slot_ref']]);
                 }
                 $portsSeenPerParent[$key] = true;
@@ -90,9 +101,13 @@ final class NetSfpPortRule implements RuleInterface
             // module passed on a copper LOM (QA-05). Its ports and connector come from
             // the board in this state instead, the same source providesOnboardNic() uses.
             $isOnboard = strpos((string)$parentNic['spec_uuid'], 'onboard-') === 0;
-            $nicSpec = $isOnboard
-                ? $this->onboardNicSpec($state, (string)$parentNic['spec_uuid'])
-                : $this->dataUtils->getNICByUUID($parentNic['spec_uuid']);
+            if ($isController) {
+                $nicSpec = $controllerPorts;
+            } elseif ($isOnboard) {
+                $nicSpec = $this->onboardNicSpec($state, (string)$parentNic['spec_uuid']);
+            } else {
+                $nicSpec = $this->dataUtils->getNICByUUID($parentNic['spec_uuid']);
+            }
             $sfpSpec = $this->dataUtils->getSFPByUUID($sfp['spec_uuid']);
             // Onboard ports are judged at the rule's ERROR: swept across all 80 live
             // builds on 2026-10-10 first, none holds a module an onboard port refuses.
@@ -110,7 +125,7 @@ final class NetSfpPortRule implements RuleInterface
                     $portIndex = (int)$m[1];
                     if ($portIndex < 1 || $portIndex > $portCount) {
                         return new RuleResult($this->id(), $failSeverity, false,
-                            "Port {$sfp['slot_ref']} does not exist on NIC {$parentNic['id']}, which has $portCount port(s)",
+                            "Port {$sfp['slot_ref']} does not exist on $card {$parentNic['id']}, which has $portCount port(s)",
                             ['sfp_id' => $sfp['id'], 'nic_id' => $parentNic['id'],
                                 'port' => $sfp['slot_ref'], 'nic_port_count' => $portCount]);
                     }
@@ -128,7 +143,7 @@ final class NetSfpPortRule implements RuleInterface
                 $subject = $state->subject();
                 $severity = ($subject !== null && $subject['id'] !== $sfp['id']) ? Severity::WARNING : $failSeverity;
                 $result = new RuleResult($this->id(), $severity, false,
-                    "SFP module {$sfp['id']} is a {$mismatch['sfp']} optic and NIC {$parentNic['id']} is {$mismatch['nic']}, so the link will not come up",
+                    "SFP module {$sfp['id']} is a {$mismatch['sfp']} optic and $card {$parentNic['id']} is {$mismatch['nic']}, so the link will not come up",
                     ['sfp_id' => $sfp['id'], 'nic_id' => $parentNic['id'], 'sfp_protocols' => $mismatch['sfp_list'],
                         'nic_protocols' => $mismatch['nic_list'],
                         'recommendation' => 'Use an optic made for ' . $mismatch['nic'] . ', or keep this one for a ' . $mismatch['sfp'] . ' adapter.']);
@@ -165,8 +180,8 @@ final class NetSfpPortRule implements RuleInterface
                 }
                 if (!$accepted) {
                     $where = $slotIndex !== null && isset($layout[$slotIndex])
-                        ? "port $slotIndex ({$layout[$slotIndex]}) on NIC {$parentNic['id']}"
-                        : "any port on NIC {$parentNic['id']}";
+                        ? "port $slotIndex ({$layout[$slotIndex]}) on $card {$parentNic['id']}"
+                        : "any port on $card {$parentNic['id']}";
                     return new RuleResult($this->id(), $this->severity(), false,
                         "SFP module type '$sfpType' is incompatible with $where",
                         ['sfp_id' => $sfp['id'], 'nic_id' => $parentNic['id'], 'sfp_type' => $sfpType,
@@ -188,7 +203,7 @@ final class NetSfpPortRule implements RuleInterface
             if (!$accepted) {
                 return new RuleResult($this->id(), $failSeverity, false,
                     "SFP module type '$sfpType' is incompatible with "
-                    . ($isOnboard ? 'onboard ' : '') . "NIC port type '$nicPortType'",
+                    . ($isOnboard ? 'onboard ' : '') . "$card port type '$nicPortType'",
                     ['sfp_id' => $sfp['id'], 'nic_id' => $parentNic['id'], 'sfp_type' => $sfpType, 'nic_port_type' => $nicPortType,
                         'recommendation' => 'Move the module to a NIC with an SFP cage that accepts ' . $sfpType . '.']);
             }
@@ -196,6 +211,14 @@ final class NetSfpPortRule implements RuleInterface
 
         if ($protocolWarning !== null) {
             return $protocolWarning;
+        }
+        // Allowed while a build is put together, but a whole-build check has to say it.
+        if ($loose && $state->subject() === null) {
+            $n = count($loose);
+            return new RuleResult($this->id(), Severity::WARNING, false,
+                $n === 1 ? '1 SFP module is not in any port' : "$n SFP modules are not in any port",
+                ['sfp_ids' => $loose,
+                    'recommendation' => 'Remove the module and add it again into the port it sits in.']);
         }
         return new RuleResult($this->id(), $this->severity(), true, 'All SFP ports valid');
     }
