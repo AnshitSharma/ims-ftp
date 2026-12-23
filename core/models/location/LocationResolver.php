@@ -249,6 +249,28 @@ class LocationResolver
     }
 
     /**
+     * Why a site cannot be given to anything new, or null when it can. Every write that names a
+     * site asks here.
+     *
+     * @return array{code:int, message:string}|null
+     */
+    public static function siteProblem($pdo, $locationUuid)
+    {
+        if (!SchemaHelper::hasTable($pdo, 'locations')) {
+            return ['code' => 503,
+                'message' => 'Locations are not available yet — the database migration for this feature has not been applied.'];
+        }
+        $stmt = $pdo->prepare('SELECT name, is_active FROM locations WHERE location_uuid = ? LIMIT 1');
+        $stmt->execute([$locationUuid]);
+        $site = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$site) {
+            return ['code' => 404, 'message' => 'Location not found'];
+        }
+        return (int)$site['is_active'] === 1 ? null
+            : ['code' => 400, 'message' => "\"{$site['name']}\" has been retired and cannot be used as a location"];
+    }
+
+    /**
      * Name of one location, or null. Cached per request — the servers list and
      * the component list both resolve the same handful of locations repeatedly.
      */

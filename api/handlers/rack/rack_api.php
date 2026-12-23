@@ -117,7 +117,8 @@ function rackConfigStatusText($status) {
  * Fetch a rack row by its uuid, or null.
  */
 function rackFetchByUuid($pdo, $rackUuid) {
-    $stmt = $pdo->prepare("SELECT * FROM racks WHERE rack_uuid = ? LIMIT 1");
+    // Inside a transaction this also holds the rack, so nothing is placed in it meanwhile.
+    $stmt = $pdo->prepare("SELECT * FROM racks WHERE rack_uuid = ? LIMIT 1" . RackPlacement::lockClause($pdo));
     $stmt->execute([$rackUuid]);
     $row = $stmt->fetch(PDO::FETCH_ASSOC);
     return $row ?: null;
@@ -391,11 +392,11 @@ function handleRackCreate($pdo, $user) {
     $floor = trim($_POST['floor'] ?? '');
 
     if ($locationUuid !== '') {
-        $resolved = LocationResolver::locationName($pdo, $locationUuid);
-        if ($resolved === null) {
-            send_json_response(0, 1, 404, "The location you selected was not found");
+        $problem = LocationResolver::siteProblem($pdo, $locationUuid);
+        if ($problem !== null) {
+            send_json_response(0, 1, $problem['code'], $problem['message']);
         }
-        $location = $resolved;
+        $location = LocationResolver::locationName($pdo, $locationUuid);
     }
 
     try {
@@ -454,10 +455,16 @@ function handleRackUpdate($pdo, $user) {
         send_json_response(0, 1, 400, "rack_uuid is required");
     }
 
+    $refuse = function ($code, $message) use ($pdo) {
+        $pdo->rollBack();
+        send_json_response(0, 1, $code, $message);
+    };
+
     try {
+        $pdo->beginTransaction();
         $rack = rackFetchByUuid($pdo, $rackUuid);
         if (!$rack) {
-            send_json_response(0, 1, 404, "Rack not found");
+            $refuse(404, "Rack not found");
         }
 
         $fields = [];
@@ -466,7 +473,7 @@ function handleRackUpdate($pdo, $user) {
         if (isset($_POST['name'])) {
             $name = trim($_POST['name']);
             if ($name === '') {
-                send_json_response(0, 1, 400, "Rack name cannot be empty");
+                $refuse(400, "Rack name cannot be empty");
             }
             $fields[] = "name = ?";
             $values[] = $name;
@@ -483,10 +490,13 @@ function handleRackUpdate($pdo, $user) {
                 $fields[] = "location_uuid = ?";
                 $values[] = null;
             } else {
-                $resolvedName = LocationResolver::locationName($pdo, $locationUuid);
-                if ($resolvedName === null) {
-                    send_json_response(0, 1, 404, "The location you selected was not found");
+                // A rack already at a retired site may keep it.
+                $problem = $locationUuid === rackLocationUuid($pdo, $rack)
+                    ? null : LocationResolver::siteProblem($pdo, $locationUuid);
+                if ($problem !== null) {
+                    $refuse($problem['code'], $problem['message']);
                 }
+                $resolvedName = LocationResolver::locationName($pdo, $locationUuid) ?? $rack['location'];
                 $fields[] = "location_uuid = ?";
                 $values[] = $locationUuid;
                 // Keep the legacy text agreeing with the link, rather than
@@ -521,7 +531,7 @@ function handleRackUpdate($pdo, $user) {
         if (isset($_POST['total_u'])) {
             $totalU = (int)$_POST['total_u'];
             if ($totalU < 1 || $totalU > 100) {
-                send_json_response(0, 1, 400, "Rack height (total_u) must be between 1 and 100");
+                $refuse(400, "Rack height (total_u) must be between 1 and 100");
             }
             // Don't let the rack shrink below the highest occupied U. Read from
             // the shared occupancy so an EMPTY enclosure high in the rack still
@@ -536,18 +546,18 @@ function handleRackUpdate($pdo, $user) {
                 }
             }
             if ($totalU < $topU) {
-                send_json_response(0, 1, 400, "Cannot shrink rack to {$totalU}U — {$topLabel} occupies up to U{$topU}. Move it first.");
+                $refuse(400, "Cannot shrink rack to {$totalU}U — {$topLabel} occupies up to U{$topU}. Move it first.");
             }
             $fields[] = "total_u = ?";
             $values[] = $totalU;
         }
 
         if (empty($fields)) {
+            $pdo->rollBack();
             send_json_response(1, 1, 200, "No changes provided", ['rack_uuid' => $rackUuid]);
         }
 
         $values[] = $rackUuid;
-        $pdo->beginTransaction();
         $stmt = $pdo->prepare("UPDATE racks SET " . implode(', ', $fields) . ", updated_at = NOW() WHERE rack_uuid = ?");
         $stmt->execute($values);
 
@@ -586,17 +596,23 @@ function handleRackDelete($pdo, $user) {
         send_json_response(0, 1, 400, "rack_uuid is required");
     }
 
+    $refuse = function ($code, $message) use ($pdo) {
+        $pdo->rollBack();
+        send_json_response(0, 1, $code, $message);
+    };
+
     try {
+        $pdo->beginTransaction();
         $rack = rackFetchByUuid($pdo, $rackUuid);
         if (!$rack) {
-            send_json_response(0, 1, 404, "Rack not found");
+            $refuse(404, "Rack not found");
         }
 
         $cntStmt = $pdo->prepare("SELECT COUNT(*) AS c FROM rack_servers WHERE rack_uuid = ?");
         $cntStmt->execute([$rackUuid]);
         $count = (int)($cntStmt->fetch(PDO::FETCH_ASSOC)['c'] ?? 0);
         if ($count > 0) {
-            send_json_response(0, 1, 400, "Cannot delete rack — it still has $count server(s) installed. Remove them first.");
+            $refuse(400, "Cannot delete rack — it still has $count server(s) installed. Remove them first.");
         }
 
         // An empty enclosure holds no servers and so passes the check above, but
@@ -607,7 +623,7 @@ function handleRackDelete($pdo, $user) {
             $encStmt->execute([$rackUuid]);
             $encCount = (int)($encStmt->fetch(PDO::FETCH_ASSOC)['c'] ?? 0);
             if ($encCount > 0) {
-                send_json_response(0, 1, 400, "Cannot delete rack — it still has $encCount enclosure(s) installed. Remove them first.");
+                $refuse(400, "Cannot delete rack — it still has $encCount enclosure(s) installed. Remove them first.");
             }
         }
 
@@ -619,17 +635,21 @@ function handleRackDelete($pdo, $user) {
             $devStmt->execute([$rackUuid]);
             $devCount = (int)($devStmt->fetch(PDO::FETCH_ASSOC)['c'] ?? 0);
             if ($devCount > 0) {
-                send_json_response(0, 1, 400, "Cannot delete rack — it still has $devCount network device(s) installed. Remove them first.");
+                $refuse(400, "Cannot delete rack — it still has $devCount network device(s) installed. Remove them first.");
             }
         }
 
         $stmt = $pdo->prepare("DELETE FROM racks WHERE rack_uuid = ?");
         $stmt->execute([$rackUuid]);
+        $pdo->commit();
 
         logActivity($pdo, $user['id'], 'Rack deleted', 'rack', null, "Deleted rack: " . ($rack['name']));
 
         send_json_response(1, 1, 200, "Rack deleted successfully", ['rack_uuid' => $rackUuid]);
     } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
         error_log("handleRackDelete error: " . $e->getMessage());
         send_json_response(0, 1, 500, "Failed to delete rack");
     }
@@ -637,6 +657,9 @@ function handleRackDelete($pdo, $user) {
 
 /**
  * Place (or move) a server into a rack at a given start U.
+ *
+ * WHO MAY: anyone with rack.assign, for any server. Racking is a technician's job and the
+ * builds are usually someone else's, so ownership is not checked here (IMS-AUTH-010).
  *
  * Every check and every write now lives in ServerRelocation::move(). This
  * handler is HTTP plumbing only, on purpose: Rack View's place control, the

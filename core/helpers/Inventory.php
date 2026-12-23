@@ -678,19 +678,15 @@ function applyActiveSite($pdo, array &$safeData, array $allowedCols, ?array $exi
     if ($existing !== null && $uuid === trim((string)($existing[$uuidCol] ?? ''))) {
         return;
     }
-    $stmt = $pdo->prepare("SELECT name, is_active FROM locations WHERE location_uuid = ? LIMIT 1");
-    $stmt->execute([$uuid]);
-    $site = $stmt->fetch(PDO::FETCH_ASSOC);
-    if (!$site) {
-        throw new InvalidArgumentException("That site does not exist. Choose a site from the list.");
-    }
-    if ((int)$site['is_active'] !== 1) {
-        throw new InvalidArgumentException("The site '{$site['name']}' is retired. Choose an active site.");
+    require_once __DIR__ . '/../models/location/LocationResolver.php';
+    $problem = LocationResolver::siteProblem($pdo, $uuid);
+    if ($problem !== null) {
+        throw new InvalidArgumentException($problem['message'] . '. Choose an active site.');
     }
     $safeData[$uuidCol] = $uuid;
     $nameCol = $allowedCols['location'] ?? null;
     if ($nameCol !== null) {
-        $safeData[$nameCol] = $site['name'];
+        $safeData[$nameCol] = LocationResolver::locationName($pdo, $uuid);
     }
 }
 

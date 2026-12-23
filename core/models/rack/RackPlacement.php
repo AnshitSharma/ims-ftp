@@ -191,11 +191,16 @@ class RackPlacement
      * Slotted servers are deliberately absent: the enclosure they sit in is
      * already listed, and its U range is theirs.
      *
+     * Inside a transaction the placements are read with a lock, because an ordinary read
+     * there may answer from before the wait for the rack. Names come from separate ordinary
+     * reads, so servers and stock units are not locked with them.
+     *
      * @param array $exclude ['config_uuid' => ?string, 'enclosure_uuid' => ?string, 'network_device_id' => ?int]
      *                       — the thing being moved, which must not block itself.
      */
     public static function occupancy($pdo, $rackUuid, array $exclude = [])
     {
+        $lock = self::lockClause($pdo);
         $excludeConfig    = isset($exclude['config_uuid'])    ? $exclude['config_uuid']    : null;
         $excludeEnclosure = isset($exclude['enclosure_uuid']) ? $exclude['enclosure_uuid'] : null;
         $hasEnclosures    = self::enclosuresAvailable($pdo);
@@ -203,10 +208,7 @@ class RackPlacement
         $out = [];
 
         // ---- direct server placements ----
-        $sql = "SELECT rs.config_uuid, rs.start_u, rs.u_height, sc.server_name
-                  FROM rack_servers rs
-                  LEFT JOIN server_configurations sc ON sc.config_uuid = rs.config_uuid
-                 WHERE rs.rack_uuid = ?";
+        $sql = "SELECT rs.config_uuid, rs.start_u, rs.u_height FROM rack_servers rs WHERE rs.rack_uuid = ?";
         $params = [$rackUuid];
         if ($hasEnclosures) {
             $sql .= " AND rs.enclosure_uuid IS NULL";
@@ -215,15 +217,23 @@ class RackPlacement
             $sql .= " AND rs.config_uuid <> ?";
             $params[] = $excludeConfig;
         }
-        $stmt = $pdo->prepare($sql);
+        $stmt = $pdo->prepare($sql . $lock);
         $stmt->execute($params);
-        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $names = [];
+        if ($rows) {
+            $stmt = $pdo->prepare('SELECT config_uuid, server_name FROM server_configurations WHERE config_uuid IN ('
+                . implode(',', array_fill(0, count($rows), '?')) . ')');
+            $stmt->execute(array_column($rows, 'config_uuid'));
+            $names = $stmt->fetchAll(PDO::FETCH_KEY_PAIR);
+        }
+        foreach ($rows as $row) {
             $start  = (int)$row['start_u'];
             $height = max(1, (int)$row['u_height']);
             $out[] = [
                 'kind'    => 'server',
                 'ref'     => $row['config_uuid'],
-                'label'   => $row['server_name'] !== null ? $row['server_name'] : 'a server',
+                'label'   => $names[$row['config_uuid']] ?? 'a server',
                 'start_u' => $start,
                 'end_u'   => $start + $height - 1,
             ];
@@ -234,18 +244,24 @@ class RackPlacement
         // a switch at U40 blocks a server at U40 and the other way round.
         // Guarded on the table: it arrives with a hand-run seeder.
         if (self::networkDevicesAvailable($pdo)) {
-            $sql = "SELECT rn.inventory_id, rn.start_u, rn.u_height, d.AssetTag, d.SerialNumber
-                      FROM rack_network_devices rn
-                      LEFT JOIN networkdeviceinventory d ON d.ID = rn.inventory_id
-                     WHERE rn.rack_uuid = ?";
+            $sql = "SELECT rn.inventory_id, rn.start_u, rn.u_height FROM rack_network_devices rn WHERE rn.rack_uuid = ?";
             $params = [$rackUuid];
             if (isset($exclude['network_device_id']) && $exclude['network_device_id'] !== null) {
                 $sql .= " AND rn.inventory_id <> ?";
                 $params[] = (int)$exclude['network_device_id'];
             }
-            $stmt = $pdo->prepare($sql);
+            $stmt = $pdo->prepare($sql . $lock);
             $stmt->execute($params);
-            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+            $units = [];
+            if ($rows) {
+                $stmt = $pdo->prepare('SELECT ID, AssetTag, SerialNumber FROM networkdeviceinventory WHERE ID IN ('
+                    . implode(',', array_fill(0, count($rows), '?')) . ')');
+                $stmt->execute(array_column($rows, 'inventory_id'));
+                $units = array_column($stmt->fetchAll(PDO::FETCH_ASSOC), null, 'ID');
+            }
+            foreach ($rows as $row) {
+                $row += $units[$row['inventory_id']] ?? [];
                 $start  = (int)$row['start_u'];
                 $height = max(1, (int)$row['u_height']);
                 $tag = !empty($row['SerialNumber']) ? $row['SerialNumber']
@@ -272,7 +288,7 @@ class RackPlacement
             $sql .= " AND enclosure_uuid <> ?";
             $params[] = $excludeEnclosure;
         }
-        $stmt = $pdo->prepare($sql);
+        $stmt = $pdo->prepare($sql . $lock);
         $stmt->execute($params);
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
             $start  = (int)$row['start_u'];
@@ -287,6 +303,12 @@ class RackPlacement
         }
 
         return $out;
+    }
+
+    /** ' FOR UPDATE' inside a transaction, '' outside one. */
+    public static function lockClause($pdo)
+    {
+        return $pdo->inTransaction() ? ' FOR UPDATE' : '';
     }
 
     /**
@@ -407,7 +429,7 @@ class RackPlacement
             $startU = (int)$placement['start_u'];
             $endU = $startU + $newHeight - 1;
 
-            $rackStmt = $pdo->prepare("SELECT name, total_u FROM racks WHERE rack_uuid = ? LIMIT 1");
+            $rackStmt = $pdo->prepare("SELECT name, total_u FROM racks WHERE rack_uuid = ? LIMIT 1" . self::lockClause($pdo));
             $rackStmt->execute([$rackUuid]);
             $rack = $rackStmt->fetch(PDO::FETCH_ASSOC);
             if (!$rack) {

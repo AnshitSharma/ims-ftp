@@ -225,5 +225,20 @@ $r = $types->updateTemplate(1, ['description' => 'mine'], 1, 'earlier');
 check('it is refused', !$r['success'] && !empty($r['stale']), json_encode($r));
 check('the current copy is saved', $types->updateTemplate(1, ['description' => 'mine'], 1, 'later')['success']);
 
+echo "-- INV-010, INV-011, DUP-002: racks and sites --\n";
+$site = function ($uuid) use ($pdo) { return LocationResolver::siteProblem($pdo, $uuid)['code'] ?? 0; };
+check('an active, a retired and an unknown site', [$site(NOIDA), $site('old'), $site('none')] === [0, 400, 404]);
+$reads = function () use ($pdo) {
+    $pdo->log = [];
+    $found = array_column(RackPlacement::occupancy($pdo, RACK), 'label');
+    return [$found, count(preg_grep('/FROM rack_\w+ .*FOR UPDATE$/', $pdo->log))];
+};
+[$found, $locked] = $reads();
+check('a page reads a rack without a lock', $locked === 0 && in_array('racked', $found, true), json_encode([$found, $locked]));
+$pdo->beginTransaction();
+[$again, $locked] = $reads();
+$pdo->rollBack();
+check('a placement reads it with one', $locked >= 1 && $again === $found, json_encode([$again, $locked]));
+
 echo $fails === 0 ? "ALL PASS\n" : "$fails FAILED\n";
 exit($fails === 0 ? 0 : 1);

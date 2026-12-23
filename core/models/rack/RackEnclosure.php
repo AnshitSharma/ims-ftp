@@ -189,7 +189,7 @@ class RackEnclosure
         if (!RackPlacement::enclosuresAvailable($pdo)) {
             return null;
         }
-        $stmt = $pdo->prepare("SELECT * FROM rack_enclosures WHERE enclosure_uuid = ? LIMIT 1");
+        $stmt = $pdo->prepare("SELECT * FROM rack_enclosures WHERE enclosure_uuid = ? LIMIT 1" . RackPlacement::lockClause($pdo));
         $stmt->execute([$enclosureUuid]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
         return $row ?: null;
@@ -360,7 +360,7 @@ class RackEnclosure
             $sql .= " AND config_uuid <> ?";
             $params[] = $excludeConfigUuid;
         }
-        $stmt = $pdo->prepare($sql);
+        $stmt = $pdo->prepare($sql . RackPlacement::lockClause($pdo));
         $stmt->execute($params);
 
         $out = [];
@@ -515,9 +515,9 @@ class RackEnclosure
         }
 
         try {
-            $lock = $pdo->prepare("SELECT rack_uuid FROM racks WHERE rack_uuid = ? FOR UPDATE");
-            $lock->execute([$rackUuid]);
-            if ($lock->fetchColumn() === false) {
+            // Read again under the lock: its height may have changed since.
+            $rack = self::fetchRack($pdo, $rackUuid);
+            if (!$rack) {
                 if ($ownTx) { $pdo->rollBack(); }
                 return self::fail(404, 'Rack not found');
             }
@@ -585,13 +585,42 @@ class RackEnclosure
             return self::fail(503, 'Enclosure support is not available on this database yet');
         }
 
+        // The rack is locked before anything is judged, as create() and remove() do, so the
+        // free-space check and the write are one decision.
+        $ownTx = !$pdo->inTransaction();
+        try {
+            $stmt = $pdo->prepare('SELECT rack_uuid FROM rack_enclosures WHERE enclosure_uuid = ?');
+            $stmt->execute([$enclosureUuid]);
+            $rackUuid = $stmt->fetchColumn();
+            if ($rackUuid === false) {
+                return self::fail(404, 'Enclosure not found');
+            }
+            if ($ownTx) {
+                $pdo->beginTransaction();
+            }
+            $rack = self::fetchRack($pdo, $rackUuid);
+            $result = $rack
+                ? self::applyUpdate($pdo, $enclosureUuid, $rack, $data, $userId)
+                : self::fail(404, 'The rack this enclosure is in no longer exists');
+            if ($ownTx) {
+                $result['success'] ? $pdo->commit() : $pdo->rollBack();
+            }
+            return $result;
+        } catch (Throwable $e) {
+            if ($ownTx && $pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            error_log("RackEnclosure::update error: " . $e->getMessage());
+            return self::fail(500, 'The enclosure could not be updated and nothing was changed');
+        }
+    }
+
+    /** update()'s checks and writes, inside its transaction and with the rack locked. */
+    private static function applyUpdate($pdo, $enclosureUuid, array $rack, array $data, $userId)
+    {
         $enclosure = self::get($pdo, $enclosureUuid);
         if (!$enclosure) {
             return self::fail(404, 'Enclosure not found');
-        }
-        $rack = self::fetchRack($pdo, $enclosure['rack_uuid']);
-        if (!$rack) {
-            return self::fail(404, 'The rack this enclosure is in no longer exists');
         }
 
         $fields = [];
@@ -650,29 +679,12 @@ class RackEnclosure
             ];
         }
 
-        $ownsTransaction = !$pdo->inTransaction();
-        if ($ownsTransaction) {
-            $pdo->beginTransaction();
-        }
+        $values[] = $enclosureUuid;
+        $stmt = $pdo->prepare("UPDATE rack_enclosures SET " . implode(', ', $fields)
+            . ", updated_at = NOW() WHERE enclosure_uuid = ?");
+        $stmt->execute($values);
 
-        try {
-            $values[] = $enclosureUuid;
-            $stmt = $pdo->prepare("UPDATE rack_enclosures SET " . implode(', ', $fields)
-                . ", updated_at = NOW() WHERE enclosure_uuid = ?");
-            $stmt->execute($values);
-
-            $restamped = $moved ? self::restampSleds($pdo, $enclosureUuid, $userId) : 0;
-
-            if ($ownsTransaction) {
-                $pdo->commit();
-            }
-        } catch (Throwable $e) {
-            if ($ownsTransaction && $pdo->inTransaction()) {
-                $pdo->rollBack();
-            }
-            error_log("RackEnclosure::update error: " . $e->getMessage());
-            return self::fail(500, 'The enclosure could not be updated and nothing was changed');
-        }
+        $restamped = $moved ? self::restampSleds($pdo, $enclosureUuid, $userId) : 0;
 
         $msg = $moved
             ? "Enclosure moved to " . RackPlacement::positionText($newStartU, (int)$enclosure['u_height'])
@@ -863,7 +875,7 @@ class RackEnclosure
 
     private static function fetchRack($pdo, $rackUuid)
     {
-        $stmt = $pdo->prepare("SELECT * FROM racks WHERE rack_uuid = ? LIMIT 1");
+        $stmt = $pdo->prepare("SELECT * FROM racks WHERE rack_uuid = ? LIMIT 1" . RackPlacement::lockClause($pdo));
         $stmt->execute([$rackUuid]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
         return $row ?: null;

@@ -378,7 +378,7 @@ class ServerRelocation
             return self::fail(404, 'Enclosure not found');
         }
 
-        $stmt = $pdo->prepare("SELECT * FROM racks WHERE rack_uuid = ? LIMIT 1");
+        $stmt = $pdo->prepare("SELECT * FROM racks WHERE rack_uuid = ? LIMIT 1" . RackPlacement::lockClause($pdo));
         $stmt->execute([$enclosure['rack_uuid']]);
         $rack = $stmt->fetch(PDO::FETCH_ASSOC);
         if (!$rack) {
@@ -432,7 +432,7 @@ class ServerRelocation
             return self::fail(400, 'start_u must be 1 or greater');
         }
 
-        $stmt = $pdo->prepare("SELECT * FROM racks WHERE rack_uuid = ? LIMIT 1");
+        $stmt = $pdo->prepare("SELECT * FROM racks WHERE rack_uuid = ? LIMIT 1" . RackPlacement::lockClause($pdo));
         $stmt->execute([$rackUuid]);
         $rack = $stmt->fetch(PDO::FETCH_ASSOC);
         if (!$rack) {
@@ -525,10 +525,7 @@ class ServerRelocation
             return false;
         }
         try {
-            $stmt = $pdo->prepare("SELECT is_active FROM locations WHERE location_uuid = ? LIMIT 1");
-            $stmt->execute([$locationUuid]);
-            $row = $stmt->fetch(PDO::FETCH_ASSOC);
-            return $row !== false && (int)$row['is_active'] === 1;
+            return LocationResolver::siteProblem($pdo, $locationUuid) === null;
         } catch (Throwable $e) {
             error_log("ServerRelocation::locationExists error: " . $e->getMessage());
             return false;

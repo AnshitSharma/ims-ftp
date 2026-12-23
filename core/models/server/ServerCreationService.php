@@ -290,23 +290,8 @@ class ServerCreationService
             return self::fail(400, 'A location is required — choose the site this server stands at.');
         }
 
-        if (!SchemaHelper::hasTable($pdo, 'locations')) {
-            return self::fail(503,
-                'Locations are not available yet — the database migration for this feature has not been applied.');
-        }
-
-        $stmt = $pdo->prepare("SELECT name, is_active FROM locations WHERE location_uuid = ? LIMIT 1");
-        $stmt->execute([$locationUuid]);
-        $location = $stmt->fetch(PDO::FETCH_ASSOC);
-
-        if (!$location) {
-            return self::fail(404, 'Location not found');
-        }
-        if ((int)$location['is_active'] !== 1) {
-            return self::fail(400, "\"{$location['name']}\" has been retired and cannot be used as a location");
-        }
-
-        return null;
+        $problem = LocationResolver::siteProblem($pdo, $locationUuid);
+        return $problem === null ? null : self::fail($problem['code'], $problem['message']);
     }
 
     /**

@@ -24,6 +24,8 @@ function check($label, $cond, $detail = '') {
 }
 class TestPDO extends PDO {
     #[\ReturnTypeWillChange]
+    public function prepare($sql, $options = []) { return parent::prepare(preg_replace('/\bFOR UPDATE\b/', '', $sql), $options); }
+    #[\ReturnTypeWillChange]
     public function query($sql, $mode = null, ...$args) {
         if (preg_match("/^SHOW COLUMNS FROM `(\\w+)` LIKE '(\\w+)'/", $sql, $m)) {
             $sql = "SELECT name FROM pragma_table_info('$m[1]') WHERE name = '$m[2]'";

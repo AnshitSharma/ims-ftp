@@ -200,18 +200,9 @@ function handleUpdateServerLocation($user) {
         // An empty location_uuid clears the location: a server can legitimately
         // have no recorded place (just built, not yet shipped).
         if ($locationUuid !== '') {
-            if (!SchemaHelper::hasTable($pdo, 'locations')) {
-                send_json_response(0, 1, 503,
-                    "Locations are not available yet -- the database migration for this feature has not been applied.");
-            }
-            $stmt = $pdo->prepare("SELECT name, is_active FROM locations WHERE location_uuid = ? LIMIT 1");
-            $stmt->execute([$locationUuid]);
-            $location = $stmt->fetch(PDO::FETCH_ASSOC);
-            if (!$location) {
-                send_json_response(0, 1, 404, "Location not found");
-            }
-            if ((int)$location['is_active'] !== 1) {
-                send_json_response(0, 1, 400, "\"{$location['name']}\" has been retired and cannot be used as a location");
+            $problem = LocationResolver::siteProblem($pdo, $locationUuid);
+            if ($problem !== null) {
+                send_json_response(0, 1, $problem['code'], $problem['message']);
             }
         }
 

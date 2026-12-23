@@ -278,10 +278,7 @@ class ComponentRelocation
             return false;   // fail closed
         }
         try {
-            $stmt = $pdo->prepare("SELECT is_active FROM locations WHERE location_uuid = ? LIMIT 1");
-            $stmt->execute([$locationUuid]);
-            $row = $stmt->fetch(PDO::FETCH_ASSOC);
-            return $row !== false && (int)$row['is_active'] === 1;
+            return LocationResolver::siteProblem($pdo, $locationUuid) === null;
         } catch (Throwable $e) {
             error_log("ComponentRelocation::locationExists error: " . $e->getMessage());
             return false;
