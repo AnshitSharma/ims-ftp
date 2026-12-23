@@ -161,8 +161,18 @@ final class TargetState
             return $this->resourceRows;
         }
 
+        $risersAddSlots = true;
+        foreach ($this->byType('motherboard') as $board) {
+            if ($this->catalog->boardListsRiserFedSlots((string)$board['spec_uuid'])) {
+                $risersAddSlots = false;
+            }
+        }
+
         $rows = [];
         foreach ($this->components as $c) {
+            if ($c['component_type'] === 'risercard' && !$risersAddSlots) {
+                continue;
+            }
             if ($c['component_type'] === 'nic' && ResourceCatalog::isOnboardNicUuid((string)$c['spec_uuid'])) {
                 // Synthetic onboard rows never resolve in the nic JSON — their
                 // port provision comes from the parent board's spec instead

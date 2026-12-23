@@ -17,7 +17,23 @@
     "properties": {
         "backplane": {
             "type": "object",
-            "$comment": "present on 27 of 28 records"
+            "$comment": "present on 27 of 28 records",
+            "required": [
+                "supports_sata",
+                "supports_sas",
+                "supports_nvme"
+            ],
+            "properties": {
+                "supports_sata": {
+                    "type": "boolean"
+                },
+                "supports_sas": {
+                    "type": "boolean"
+                },
+                "supports_nvme": {
+                    "type": "boolean"
+                }
+            }
         },
         "brand": {
             "type": "string"
@@ -39,7 +55,38 @@
         },
         "drive_bays": {
             "type": "object",
-            "$comment": "present on 27 of 28 records"
+            "$comment": "present on 27 of 28 records",
+            "required": [
+                "total_bays",
+                "bay_configuration"
+            ],
+            "properties": {
+                "total_bays": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "bay_configuration": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "type": "object",
+                        "required": [
+                            "bay_type",
+                            "count"
+                        ],
+                        "properties": {
+                            "bay_type": {
+                                "type": "string",
+                                "minLength": 1
+                            },
+                            "count": {
+                                "type": "integer",
+                                "minimum": 1
+                            }
+                        }
+                    }
+                }
+            }
         },
         "enclosure": {
             "type": "object",
@@ -68,7 +115,13 @@
         },
         "power_supply": {
             "type": "object",
-            "$comment": "present on 20 of 28 records"
+            "$comment": "present on 20 of 28 records",
+            "properties": {
+                "wattage": {
+                    "type": "integer",
+                    "minimum": 1
+                }
+            }
         },
         "processor_support": {
             "type": "object",

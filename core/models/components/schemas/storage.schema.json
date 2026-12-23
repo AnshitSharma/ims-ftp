@@ -71,6 +71,9 @@
             "type": "string",
             "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
             "$comment": "The only identity a model has and the sole join key to storageinventory."
+        },
+        "verification_status": {
+            "type": "string"
         }
     },
     "additionalProperties": false

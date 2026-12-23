@@ -18,7 +18,13 @@
             "type": "string"
         },
         "chassis": {
-            "type": "object"
+            "type": "object",
+            "schema": "chassis",
+            "required": [
+                "drive_bays",
+                "backplane"
+            ],
+            "$comment": "Checked against chassis.schema.json too."
         },
         "included_nic": {
             "type": "null"
@@ -42,7 +48,9 @@
             "$comment": "MIXED TYPE in the corpus (null, string) -- reconcile"
         },
         "system_board": {
-            "type": "object"
+            "type": "object",
+            "schema": "motherboard",
+            "$comment": "Checked against motherboard.schema.json too: every live build uses these copies, not the loose boards."
         },
         "uuid": {
             "type": "string",

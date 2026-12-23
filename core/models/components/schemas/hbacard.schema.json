@@ -39,7 +39,11 @@
         },
         "dedicated_slot": {
             "type": "string",
-            "enum": ["mini_perc", "front_perc", "ar_slot"],
+            "enum": [
+                "mini_perc",
+                "front_perc",
+                "ar_slot"
+            ],
             "$comment": "Own connector, not a PCIe slot (SlotPlanner::dedicatedSlotKind, card.dedicated_slot). Absent = standard PCIe card."
         },
         "dimensions_mm": {
@@ -100,6 +104,15 @@
         },
         "slot_compatibility": {
             "type": "object"
+        },
+        "verification_status": {
+            "type": "string"
+        },
+        "compatible_servers": {
+            "type": "array"
+        },
+        "spare_part_numbers": {
+            "type": "array"
         }
     },
     "additionalProperties": false

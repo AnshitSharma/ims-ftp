@@ -10,6 +10,7 @@
 
 require_once __DIR__ . '/../shared/DataExtractionUtilities.php';
 require_once __DIR__ . '/../components/ComponentDataService.php';
+require_once __DIR__ . '/../config/ResourceCatalog.php';
 require_once __DIR__ . '/../server/ServerConfiguration.php';
 
 class UnifiedSlotTracker {
@@ -122,7 +123,10 @@ class UnifiedSlotTracker {
             }
 
             // Step 3: Get riser cards and add their provided PCIe slots
-            $riserCards = $this->getRiserCardsInConfig($configUuid, $config);
+            // -- unless the board already lists them (ResourceCatalog::listsRiserFedSlots()).
+            $boardSpec = $this->componentDataService->getComponentSpecifications('motherboard', $motherboard['component_uuid']);
+            $riserCards = is_array($boardSpec) && ResourceCatalog::listsRiserFedSlots($boardSpec)
+                ? [] : $this->getRiserCardsInConfig($configUuid, $config);
             $mergedSlots = $totalSlots['slots'];
 
             foreach ($riserCards as $riser) {

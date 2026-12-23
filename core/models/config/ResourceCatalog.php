@@ -702,6 +702,26 @@ class ResourceCatalog
     }
 
     /**
+     * Does this board already list the slots its risers feed? (IMS-HW-001)
+     *
+     * The Dell and Lenovo boards list every real slot under pcie_slots and only say how
+     * many risers fit (max_risers). A riser seated there adds none of its own: counting
+     * its slots as well gave an R650xs four slots where the server has three.
+     */
+    public static function listsRiserFedSlots(array $boardSpec): bool
+    {
+        $slots = $boardSpec['expansion_slots'] ?? [];
+        return !empty($slots['pcie_slots']) && !isset($slots['riser_slots']);
+    }
+
+    /** The same question for a board known by its uuid; false when it has no spec. */
+    public function boardListsRiserFedSlots(string $boardUuid): bool
+    {
+        $spec = $this->dataUtils->getMotherboardByUUID($boardUuid);
+        return is_array($spec) && self::listsRiserFedSlots($spec);
+    }
+
+    /**
      * Mirrors UnifiedSlotTracker::loadMotherboardRiserSlots(): prefers
      * expansion_slots.riser_slots, falls back to the legacy
      * expansion_slots.riser_compatibility.max_risers (assumed x16).

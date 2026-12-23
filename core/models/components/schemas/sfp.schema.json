@@ -5,14 +5,11 @@
     "type": "object",
     "required": [
         "compatible_interfaces",
-        "connector",
         "features",
         "fiber_type",
         "model",
-        "power_consumption",
         "reach",
         "speed",
-        "temperature_range",
         "type",
         "uuid",
         "wavelength"
@@ -48,7 +45,14 @@
         },
         "protocols": {
             "type": "array",
-            "items": { "type": "string", "enum": ["ethernet", "fc", "infiniband"] },
+            "items": {
+                "type": "string",
+                "enum": [
+                    "ethernet",
+                    "fc",
+                    "infiniband"
+                ]
+            },
             "$comment": "Link protocols the optic speaks; read by net.sfp_port against the NIC's protocols (IMS-07, 2026-12-19). Absent = not judged."
         },
         "temperature_range": {
@@ -63,6 +67,9 @@
             "$comment": "The only identity a model has and the sole join key to sfpinventory."
         },
         "wavelength": {
+            "type": "string"
+        },
+        "verification_status": {
             "type": "string"
         }
     },

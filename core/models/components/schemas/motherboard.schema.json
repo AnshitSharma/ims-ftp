@@ -5,7 +5,6 @@
     "type": "object",
     "required": [
         "chipset",
-        "dimensions",
         "expansion_slots",
         "form_factor",
         "memory",
@@ -51,13 +50,126 @@
             "type": "object"
         },
         "expansion_slots": {
-            "type": "object"
+            "type": "object",
+            "properties": {
+                "pcie_slots": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": [
+                            "type",
+                            "count"
+                        ],
+                        "properties": {
+                            "type": {
+                                "type": "string",
+                                "minLength": 1
+                            },
+                            "count": {
+                                "type": "integer",
+                                "minimum": 0
+                            },
+                            "lanes": {
+                                "type": "integer",
+                                "minimum": 0
+                            }
+                        }
+                    }
+                },
+                "riser_slots": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": [
+                            "type",
+                            "count"
+                        ],
+                        "properties": {
+                            "type": {
+                                "type": "string",
+                                "minLength": 1
+                            },
+                            "count": {
+                                "type": "integer",
+                                "minimum": 0
+                            },
+                            "lanes": {
+                                "type": "integer",
+                                "minimum": 0
+                            }
+                        }
+                    }
+                },
+                "riser_compatibility": {
+                    "type": "object",
+                    "properties": {
+                        "max_risers": {
+                            "type": "integer",
+                            "minimum": 0
+                        }
+                    }
+                }
+            }
         },
         "form_factor": {
             "type": "string"
         },
         "memory": {
-            "type": "object"
+            "type": "object",
+            "$comment": "Every field here is read by a memory rule; a missing one switches that rule off.",
+            "required": [
+                "type",
+                "slots",
+                "channels",
+                "module_types",
+                "max_frequency_MHz"
+            ],
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "slots": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "channels": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "module_types": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "type": "string",
+                        "enum": [
+                            "RDIMM",
+                            "LRDIMM",
+                            "UDIMM",
+                            "NVDIMM",
+                            "SODIMM",
+                            "3DS RDIMM",
+                            "3DS LRDIMM"
+                        ]
+                    }
+                },
+                "max_modules_per_channel": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "max_frequency_MHz": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "max_capacity_TB": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "max_capacity_GB": {
+                    "type": "number",
+                    "minimum": 1
+                }
+            }
         },
         "model": {
             "type": "string"
@@ -82,11 +194,65 @@
             "$comment": "present on 7 of 26 records"
         },
         "socket": {
-            "type": "object"
+            "type": "object",
+            "required": [
+                "type",
+                "count"
+            ],
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "minLength": 1
+                },
+                "count": {
+                    "type": "integer",
+                    "minimum": 1
+                }
+            }
         },
         "storage": {
             "type": "object",
-            "$comment": "present on 23 of 26 records"
+            "$comment": "M.2 slots belong in nvme.m2_slots, with a count. Nothing reads any other key, so an unknown one is refused.",
+            "properties": {
+                "nvme": {
+                    "type": "object",
+                    "properties": {
+                        "m2_slots": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "required": [
+                                    "count"
+                                ],
+                                "properties": {
+                                    "type": {
+                                        "type": "string",
+                                        "minLength": 1
+                                    },
+                                    "count": {
+                                        "type": "integer",
+                                        "minimum": 0
+                                    },
+                                    "lanes": {
+                                        "type": "integer",
+                                        "minimum": 0
+                                    }
+                                }
+                            }
+                        },
+                        "u2_slots": {
+                            "type": "object"
+                        }
+                    }
+                },
+                "sata": {
+                    "type": "object"
+                },
+                "sas": {
+                    "type": "object"
+                }
+            },
+            "additionalProperties": false
         },
         "usb": {
             "type": "object",
@@ -99,6 +265,12 @@
             "type": "string",
             "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
             "$comment": "The only identity a model has and the sole join key to motherboardinventory."
+        },
+        "brand": {
+            "type": "string"
+        },
+        "series": {
+            "type": "string"
         }
     },
     "additionalProperties": false

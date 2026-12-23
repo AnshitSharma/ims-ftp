@@ -41,10 +41,8 @@ const ALLOWED_DUPLICATES = [
     // A shipped platform embeds its own system_board / chassis / storage-controller
     // objects. They are the SAME object as the loose catalogue entry and must resolve to
     // the same UUID, because that is what server_configurations stamps.
-    'c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f' => 'Hitachi S5B-MB 2U board: motherboard file + serverplatform 22 system_board',
     '0e9d4c37-6a5b-4f28-b1c9-3d7e8a204f56' => 'Dell PERC H745: hbacard file + 3 platform versions included_storage_controller',
     '3f6c2a8e-91d4-4b7e-a5c0-6d2e8b417f93' => 'Lenovo SR645 Onboard SATA Controller: hbacard file + SR645 8SFF included_storage_controller',
-    '4981e5a2-74b5-46ed-ac9d-7f9bbfdbc6d5' => 'Hitachi DS220 chassis: chassis file + serverplatform 22 chassis',
 
     // -- One board shared by several versions of one platform --------------------------
     // A platform's versions differ by drive layout, not by board, so the board object is
@@ -75,8 +73,9 @@ const ALLOWED_DUPLICATES = [
     //   "Test Caddy Invalid" held the literal string 'invalid-test-uuid-999'.
     //   caddyinventory was empty, so both were renumbered (4e181816-... and 652ed437-...).
     //
-    // Worth a decision separately: 6 of the 16 caddy records are test fixtures living in the
-    // production catalogue. They are reachable by the picker like any other model.
+    // -- REMOVED 2026-12-24 ------------------------------------------------------------
+    // The six test caddies (0 units), and the loose copies of the Hitachi DS220 board and
+    //   chassis: both are stocked only as part of that platform, which keeps its copy.
 ];
 
 $paths = ComponentSpecPaths::getAll();

@@ -29,7 +29,8 @@
  *   refusing to build until they are gone would be circular.
  *
  * This is a deliberately small subset of JSON Schema -- type, required, properties, items,
- * enum, pattern, ranges, additionalProperties. There is no Composer in this project and one
+ * enum, pattern, ranges, additionalProperties -- plus `schema`, which names another of these
+ * files that the value must satisfy as well. There is no Composer in this project and one
  * is not being introduced for this. Anything the subset cannot express is better written as
  * an explicit check than as a dependency.
  */
@@ -121,6 +122,11 @@ class SpecValidator
 
         if ($value === null) {
             return $errors; // null passed the type check above; nothing further applies
+        }
+
+        // -- a part described inside another record, e.g. a platform's board -----------------
+        if (isset($schema['schema']) && isset(self::schemas()[$schema['schema']])) {
+            $errors = self::check($value, self::schemas()[$schema['schema']], $path);
         }
 
         // -- enum ---------------------------------------------------------------------------

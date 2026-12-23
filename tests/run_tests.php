@@ -21,12 +21,14 @@ const TIMEOUT_SECONDS = 60;
  */
 const NEEDS_CATALOGUE = [
     'cable_catalogue_check.php',
+    'catalogue_schema_check.php',
     'catalogue_uuid_gate.php',
     'spec_repository_equivalence.php',
     'unit/compatibility/compatible_listing_engine_test.php',
     'unit/compatibility/cpu_identity_matcher_test.php',
     'unit/compatibility/storage_bay_placement_test.php',
     'unit/replace_component_test.php',
+    'unit/rules/catalogue_slots_test.php',
     'unit/rules/cpu_generation_rule_test.php',
     'unit/rules/cpu_rules_test.php',
     'unit/rules/dependency_rule_test.php',
