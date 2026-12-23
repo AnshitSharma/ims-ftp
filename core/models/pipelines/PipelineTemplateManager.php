@@ -253,7 +253,7 @@ class PipelineTemplateManager
             if (strpos($e->getMessage(), 'uq_pipeline_templates_name') !== false) {
                 return ['success' => false, 'errors' => ['A pipeline type with this name already exists']];
             }
-            return ['success' => false, 'errors' => ['Failed to create pipeline type: ' . $e->getMessage()]];
+            return ['success' => false, 'errors' => ['Failed to create pipeline type.']];
         }
     }
 
@@ -356,7 +356,7 @@ class PipelineTemplateManager
             if (strpos($e->getMessage(), 'uq_pipeline_templates_name') !== false) {
                 return ['success' => false, 'errors' => ['A pipeline type with this name already exists']];
             }
-            return ['success' => false, 'errors' => ['Failed to update pipeline type: ' . $e->getMessage()]];
+            return ['success' => false, 'errors' => ['Failed to update pipeline type.']];
         }
     }
 
@@ -440,7 +440,7 @@ class PipelineTemplateManager
                 $this->pdo->rollBack();
             }
             error_log("PipelineTemplateManager::deleteTemplate error: " . $e->getMessage());
-            return ['success' => false, 'errors' => ['Failed to delete pipeline type: ' . $e->getMessage()]];
+            return ['success' => false, 'errors' => ['Failed to delete pipeline type.']];
         }
     }
 

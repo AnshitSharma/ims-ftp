@@ -59,6 +59,8 @@ class EmailHelper {
      * @return string HTML email content
      */
     private static function getPasswordResetEmailTemplate($username, $resetLink) {
+        $username = htmlspecialchars((string)$username, ENT_QUOTES, 'UTF-8');
+        $resetLink = htmlspecialchars((string)$resetLink, ENT_QUOTES, 'UTF-8');
         return <<<HTML
 <!DOCTYPE html>
 <html>

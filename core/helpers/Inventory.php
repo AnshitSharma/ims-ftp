@@ -695,6 +695,16 @@ function applyActiveSite($pdo, array &$safeData, array $allowedCols, ?array $exi
 }
 
 /**
+ * No serial label carries < or >, and pages print serials, so markup is refused at the door.
+ * The pages escape it as well.
+ */
+function assertPlainSerial(array $safeData) {
+    if (preg_match('/[<>]/', (string)($safeData['SerialNumber'] ?? ''))) {
+        throw new InvalidArgumentException("A serial number cannot contain < or >.");
+    }
+}
+
+/**
  * Turn the form's "nothing" into NULL for the columns where '' is not a value.
  *
  * SerialNumber: UNIQUE, and MySQL allows many NULLs but only one ''.
@@ -960,6 +970,7 @@ function prepareComponentInsert($pdo, $type, $data) {
     // error. The unit stays addressable either way via its AssetTag. Blank
     // vendor and date fields get the same treatment (see the helper).
     normalizeComponentBlankFields($safeData);
+    assertPlainSerial($safeData);
 
     // status_v2 must be BORN paired with Status. [F-21]
     //
@@ -1185,6 +1196,7 @@ function updateComponent($pdo, $type, $id, $data, $userId) {
         // succeeds and every later one dies on a duplicate key. Blank vendor
         // and date fields likewise become NULL (see the helper).
         normalizeComponentBlankFields($safeData);
+        assertPlainSerial($safeData);
 
         if (empty($safeData)) {
             throw new InvalidArgumentException("No valid fields provided for $type update");

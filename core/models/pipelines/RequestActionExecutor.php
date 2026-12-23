@@ -523,7 +523,7 @@ class RequestActionExecutor
             return ['valid' => false, 'errors' => [$e->getMessage()]];
         } catch (Exception $e) {
             error_log('RequestActionExecutor::preflight error: ' . $e->getMessage());
-            return ['valid' => false, 'errors' => ['Could not check this action: ' . $e->getMessage()]];
+            return ['valid' => false, 'errors' => ['Could not check this action.']];
         }
 
         return ['valid' => true, 'errors' => []];
@@ -744,8 +744,8 @@ class RequestActionExecutor
             error_log("RequestActionExecutor::execute($actionType) error: " . $e->getMessage());
             return [
                 'success' => false,
-                'errors'  => ['Could not perform this action: ' . $e->getMessage()],
-                'result'  => ['error_code' => 'executor_exception', 'message' => $e->getMessage()],
+                'errors'  => ['Could not perform this action.'],
+                'result'  => ['error_code' => 'executor_exception', 'message' => 'Could not perform this action.'],
             ];
         }
     }

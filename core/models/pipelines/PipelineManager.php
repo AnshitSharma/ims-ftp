@@ -543,7 +543,7 @@ class PipelineManager
         } catch (Exception $e) {
             $this->pdo->rollBack();
             error_log("PipelineManager::createPipeline error: " . $e->getMessage());
-            return ['success' => false, 'errors' => ['Failed to create pipeline: ' . $e->getMessage()]];
+            return ['success' => false, 'errors' => ['Failed to create pipeline.']];
         }
     }
 
@@ -604,7 +604,7 @@ class PipelineManager
                 $this->pdo->rollBack();
             }
             error_log("PipelineManager::claimStage error: " . $e->getMessage());
-            return ['success' => false, 'errors' => ['Failed to claim stage: ' . $e->getMessage()]];
+            return ['success' => false, 'errors' => ['Failed to claim stage.']];
         }
     }
 
@@ -826,7 +826,7 @@ class PipelineManager
                 $this->pdo->rollBack();
             }
             error_log("PipelineManager::reassignStage error: " . $e->getMessage());
-            return ['success' => false, 'errors' => ['Failed to reassign stage: ' . $e->getMessage()]];
+            return ['success' => false, 'errors' => ['Failed to reassign stage.']];
         }
     }
 
@@ -902,7 +902,7 @@ class PipelineManager
                 $this->pdo->rollBack();
             }
             error_log("PipelineManager::cancelPipeline error: " . $e->getMessage());
-            return ['success' => false, 'errors' => ['Failed to cancel pipeline: ' . $e->getMessage()]];
+            return ['success' => false, 'errors' => ['Failed to cancel pipeline.']];
         }
     }
 
@@ -997,7 +997,7 @@ class PipelineManager
                 $this->pdo->rollBack();
             }
             error_log("PipelineManager::unlinkChild error: " . $e->getMessage());
-            return ['success' => false, 'errors' => ['Failed to detach the prerequisite: ' . $e->getMessage()]];
+            return ['success' => false, 'errors' => ['Failed to detach the prerequisite.']];
         }
     }
 
@@ -1111,7 +1111,7 @@ class PipelineManager
                 $this->pdo->rollBack();
             }
             error_log("PipelineManager::rejectStage error: " . $e->getMessage());
-            return ['success' => false, 'errors' => ['Failed to reject request: ' . $e->getMessage()]];
+            return ['success' => false, 'errors' => ['Failed to reject request.']];
         }
     }
 
