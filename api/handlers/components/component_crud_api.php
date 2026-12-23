@@ -57,15 +57,10 @@ function handleComponentOperations($module, $operation, $user) {
             // ~135 MB at 100K DIMMs -- over memory_limit during json_encode, before the
             // response reaches the wire.
             //
-            // A caller that genuinely wants the whole table must now say so with all=1,
-            // which is greppable; forgetting a param now costs you 100 rows, not the
-            // table. The 500 ceiling on an explicit limit is unchanged.
+            // No call returns the whole table: 500 rows at most, then the next offset.
             $limitParam = $_GET['limit'] ?? $_POST['limit'] ?? null;
-            $wantAll = ($_GET['all'] ?? $_POST['all'] ?? '') === '1';
             if ($limitParam !== null && $limitParam !== '') {
                 $limit = max(1, min((int)$limitParam, 500));
-            } elseif ($wantAll) {
-                $limit = null; // explicit, deliberate, unbounded
             } else {
                 $limit = 100;
             }

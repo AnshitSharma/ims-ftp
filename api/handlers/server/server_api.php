@@ -2699,7 +2699,7 @@ function handleGetAvailableComponents($user) {
     } else {
         $availableOnly = filter_var($_GET['available_only'] ?? $_POST['available_only'] ?? true, FILTER_VALIDATE_BOOLEAN);
     }
-    $limit = (int)($_GET['limit'] ?? 50);
+    $limit = max(1, min(200, (int)($_GET['limit'] ?? $_POST['limit'] ?? 50)));
 
     if (empty($componentType)) {
         send_json_response(0, 1, 400, "Component type is required");

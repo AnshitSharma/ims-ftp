@@ -150,6 +150,13 @@ function handleVendorOperations($operation, $user) {
                 send_json_response(0, 1, 400, "Vendor ID and name are required");
             }
             try {
+                // Asked first: an UPDATE that changes nothing also counts 0 rows.
+                $exists = $pdo->prepare("SELECT 1 FROM vendors WHERE id = ?");
+                $exists->execute([(int)$vendorId]);
+                if (!$exists->fetchColumn()) {
+                    send_json_response(0, 1, 404, "Vendor not found");
+                }
+
                 $stmt = $pdo->prepare(
                     "UPDATE vendors SET name = ?, email = ?, phone = ?, phone2 = ?, address = ?, bank_details = ?, sells = ?, notes = ? WHERE id = ?"
                 );
@@ -170,7 +177,7 @@ function handleVendorOperations($operation, $user) {
                         "Updated vendor: $name");
                     send_json_response(1, 1, 200, "Vendor updated successfully");
                 } else {
-                    send_json_response(0, 1, 404, "Vendor not found or no changes made");
+                    send_json_response(1, 1, 200, "Nothing was changed");
                 }
             } catch (Exception $e) {
                 error_log("Error updating vendor: " . $e->getMessage());

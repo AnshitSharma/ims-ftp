@@ -356,5 +356,8 @@ check('changing your password', ask('handleChangePassword', ['current_password' 
 $pdo->exec("INSERT INTO password_resets VALUES (7, '" . hash('sha256', 'link') . "', '2099-01-01 00:00:00', NULL)");
 check('using a reset link', ask('handleResetPassword', ['token' => 'link', 'new_password' => 'Third-pass1']) === 200 && $one('Password changed'));
 
+check('a day filter means that day in India', buildInventoryLogFilters(['date_from' => '2026-12-02', 'date_to' => '2026-12-02'])[1]
+    === [':date_from' => '2026-12-01 18:30:00', ':date_to' => '2026-12-02 18:29:59']);
+
 echo "\n" . ($fails === 0 ? "ALL PASS\n" : "$fails FAILURE(S)\n");
 exit($fails === 0 ? 0 : 1);

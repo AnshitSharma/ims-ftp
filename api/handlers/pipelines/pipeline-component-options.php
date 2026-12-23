@@ -94,6 +94,14 @@ try {
         send_json_response(false, true, 400, "Unknown component type", null);
         exit;
     }
+    // The rack and unrack forms name a device, not a model. Same gate as the rest of the form;
+    // rack-placeable-devices needs rack.view, which a requester may not hold.
+    if ($source === 'devices') {
+        require_once(__DIR__ . '/../../../core/models/rack/RackNetworkDevice.php');
+        send_json_response(true, true, 200, "Network devices retrieved successfully", [
+            'devices' => RackNetworkDevice::placeableUnits($pdo, null, (string)($_POST['scope'] ?? 'available'))
+        ]);
+    }
     if (!in_array($source, ['stock', 'records', 'installed'], true)) {
         send_json_response(false, true, 400, "source must be 'stock', 'records' or 'installed'", null);
         exit;

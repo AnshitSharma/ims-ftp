@@ -108,6 +108,12 @@ function recordServerPart($pdo, $userId, $action, $configUuid, array $part, $why
         $added ? null : $facts, $added ? $facts : null);
 }
 
+/** Rows are stamped in UTC, and the day somebody filters by is a day in India. */
+function indiaDayToUtc($day, $time) {
+    $moment = DateTime::createFromFormat('!Y-m-d H:i:s', trim((string)$day) . " $time", new DateTimeZone('Asia/Kolkata'));
+    return $moment ? $moment->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s') : trim((string)$day) . " $time";
+}
+
 /**
  * Build WHERE clauses + bindings for filtering inventory_log listings
  * (search keyword, user, date range). Shared by any handler that lists
@@ -137,11 +143,11 @@ function buildInventoryLogFilters(array $params) {
     }
     if (!empty($params['date_from'])) {
         $where[] = "il.created_at >= :date_from";
-        $bindings[':date_from'] = $params['date_from'] . ' 00:00:00';
+        $bindings[':date_from'] = indiaDayToUtc($params['date_from'], '00:00:00');
     }
     if (!empty($params['date_to'])) {
         $where[] = "il.created_at <= :date_to";
-        $bindings[':date_to'] = $params['date_to'] . ' 23:59:59';
+        $bindings[':date_to'] = indiaDayToUtc($params['date_to'], '23:59:59');
     }
 
     // The activity page's chips. Matched on the exact action text the writers
