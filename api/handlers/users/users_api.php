@@ -71,13 +71,9 @@ function handleUserOperations($operation, $user) {
                 send_json_response(0, 1, 400, "Username, email, and password are required");
             }
 
-            // Username + email + password validation (mirrors password policy
-            // enforced elsewhere: forgot/reset password).
-            if (strlen($username) < 3 || strlen($username) > 50) {
-                send_json_response(0, 1, 400, "Username must be between 3 and 50 characters");
-            }
-            if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-                send_json_response(0, 1, 400, "Invalid email format");
+            $problem = userFieldProblem(['username' => $username, 'email' => $email]);
+            if ($problem !== null) {
+                send_json_response(0, 1, 400, $problem);
             }
             assertUserPasswordPolicy($password);
 
@@ -187,7 +183,14 @@ function handleUserOperations($operation, $user) {
 
             $deactivating = isset($updateData['status']) && $updateData['status'] !== 'active';
 
+            // Only what changes is checked, so an account with an older value can still be edited.
             $before = getUserById($pdo, $targetUserId);
+            $problem = userFieldProblem(array_filter($updateData, function ($value, $field) use ($before) {
+                return !$before || (string)$value !== (string)($before[$field] ?? '');
+            }, ARRAY_FILTER_USE_BOTH));
+            if ($problem !== null) {
+                send_json_response(0, 1, 400, $problem);
+            }
             $success = updateUser($pdo, $targetUserId, $updateData);
 
             if ($success) {

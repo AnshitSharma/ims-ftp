@@ -95,6 +95,23 @@ function createUser($pdo, $username, $email, $password, $firstname, $lastname) {
 }
 
 /**
+ * What is wrong with these account values, or null. Shared by users-create and users-update.
+ * The lengths are those of the columns.
+ */
+function userFieldProblem(array $fields) {
+    if (isset($fields['username']) && (strlen($fields['username']) < 3 || strlen($fields['username']) > 30)) {
+        return "Username must be between 3 and 30 characters";
+    }
+    if (isset($fields['email']) && (!filter_var($fields['email'], FILTER_VALIDATE_EMAIL) || strlen($fields['email']) > 50)) {
+        return "Enter a valid email address of at most 50 characters";
+    }
+    if (isset($fields['status']) && !in_array($fields['status'], ['active', 'inactive'], true)) {
+        return "Status must be active or inactive";
+    }
+    return null;
+}
+
+/**
  * Update user
  */
 function updateUser($pdo, $userId, $data) {

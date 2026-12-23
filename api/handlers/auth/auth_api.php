@@ -19,7 +19,7 @@ function handleAuthOperations($operation) {
     // operations that do real work (a state row, an outbound token exchange).
     // microsoft_status is a constant-answer read and is deliberately not
     // limited — the login page calls it on every load.
-    if (in_array($operation, ['login', 'forgot_password', 'reset_password', 'change_password',
+    if (in_array($operation, ['login', 'forgot_password', 'reset_password', 'change_password', 'refresh',
                               'microsoft_start', 'microsoft_callback'])) {
         require_once(__DIR__ . '/../../../core/helpers/RateLimiter.php');
         $rateLimiter = new RateLimiter();
@@ -30,6 +30,7 @@ function handleAuthOperations($operation) {
             'forgot_password' => [3, 3600], // 3 attempts per hour
             'reset_password' => [5, 3600],  // 5 attempts per hour
             'change_password' => [5, 900],  // 5 attempts per 15 minutes
+            'refresh' => [120, 60],         // one office shares an address, and each tab refreshes
             'microsoft_start' => [20, 60],  // 20 redirects started per minute
             'microsoft_callback' => [10, 60], // matches login
         ];
@@ -136,14 +137,17 @@ function handleLogin() {
     }
 
     // Per-account throttle on top of the per-IP limit in handleAuthOperations:
-    // 5 FAILED attempts per username in 15 minutes, regardless of source IP.
-    // Counts failures for unknown usernames too, so the 429 doesn't leak
-    // whether an account exists.
+    // 5 FAILED attempts per username from one address in 15 minutes, and 30 from
+    // all addresses together. With the username alone as the key, anyone could
+    // keep any account locked out. Counts failures for unknown usernames too, so
+    // the 429 doesn't leak whether an account exists.
     require_once(__DIR__ . '/../../../core/helpers/RateLimiter.php');
     $loginLimiter = new RateLimiter();
-    $failKey = 'login-fail:' . strtolower($username);
+    $failKeyAll = 'login-fail:' . strtolower($username);
+    $failKey = $failKeyAll . ':' . ($_SERVER['REMOTE_ADDR'] ?? 'unknown');
     $failWindow = 900;
-    if ($loginLimiter->tooManyAttempts($failKey, 5, $failWindow)) {
+    if ($loginLimiter->tooManyAttempts($failKey, 5, $failWindow)
+        || $loginLimiter->tooManyAttempts($failKeyAll, 30, $failWindow)) {
         send_json_response(0, 0, 429, "Too many failed login attempts. Please try again later.");
     }
 
@@ -153,6 +157,7 @@ function handleLogin() {
 
         if (!$user) {
             $loginLimiter->hit($failKey, $failWindow);
+            $loginLimiter->hit($failKeyAll, $failWindow);
             logFailedLogin($pdo, $username);
             error_log("Authentication failed for: $username");
             send_json_response(0, 0, 401, "Invalid credentials");
@@ -160,6 +165,7 @@ function handleLogin() {
 
         // Successful login resets the failure counter
         $loginLimiter->clear($failKey);
+        $loginLimiter->clear($failKeyAll);
 
         // I.3 (audit §12.3): nothing pruned auth_tokens, revoked_tokens or used
         // password_resets, so all three only ever grew. There is no cron on this
@@ -216,7 +222,8 @@ function logFailedLogin($pdo, $username) {
 function buildUserSession($pdo, array $user, $rememberMe = false) {
     $jwtExpiryHours = defined('JWT_EXPIRY_HOURS') ? JWT_EXPIRY_HOURS : 24;
     $accessTokenExpiry = $rememberMe ? 86400 : ($jwtExpiryHours * 3600); // 24h or configured hours
-    $refreshTokenExpiry = $rememberMe ? 2592000 : 604800; // 30 days or 7 days
+    // 7 days. The browser drops this token when the tab closes, with or without remember-me.
+    $refreshTokenExpiry = 604800;
 
     $accessToken = JWTHelper::generateToken([
         'user_id' => $user['id'],
@@ -263,54 +270,52 @@ function buildUserSession($pdo, array $user, $rememberMe = false) {
 /**
  * Handle logout request
  *
- * Revokes BOTH the refresh tokens (by deleting auth_tokens rows) AND the
- * current access token (by inserting its jti into revoked_tokens). Without
- * the jti blacklist the signed JWT would remain valid until its natural
- * `exp` even after the user logged out.
+ * A valid access token signs the user out everywhere: every refresh token goes, and this
+ * access token's jti is blacklisted, because a signed JWT stays valid until its `exp`.
+ * An expired one proves nothing, so then the refresh token sent along ends its own session.
  *
- * verifyToken is called WITHOUT $pdo on purpose: if the token was already
- * revoked, we still want to be idempotent and return 200 rather than
- * refusing to let the client "log out again".
+ * verifyToken is called WITHOUT $pdo on purpose: signing out twice is not an error.
  */
 function handleLogout() {
     global $pdo;
 
+    $payload = null;
     try {
         $token = JWTHelper::getTokenFromHeader();
+        $payload = $token ? JWTHelper::verifyToken($token) : null;
+    } catch (Exception $e) {
+        // Expired or malformed: the refresh token below is what is left.
+    }
 
-        if ($token) {
-            $payload = JWTHelper::verifyToken($token);
-            $userId = $payload['user_id'];
+    try {
+        $userId = $payload['user_id'] ?? null;
+        $refreshToken = $_POST['refresh_token'] ?? '';
 
-            // 1. Revoke all refresh tokens for this user
+        if ($userId) {
             $stmt = $pdo->prepare("DELETE FROM auth_tokens WHERE user_id = ?");
             $stmt->execute([$userId]);
 
-            // 2. Blacklist THIS access token's jti so verifyToken() will
-            //    reject it on subsequent requests until it expires naturally.
-            if (!empty($payload['jti']) && !empty($payload['exp'])) {
-                try {
-                    $expiresAt = date('Y-m-d H:i:s', (int)$payload['exp']);
-                    $stmt = $pdo->prepare(
-                        "INSERT IGNORE INTO revoked_tokens (jti, user_id, expires_at) VALUES (?, ?, ?)"
-                    );
-                    $stmt->execute([$payload['jti'], $userId, $expiresAt]);
-                } catch (PDOException $e) {
-                    // Table missing = migration not applied. Log loudly
-                    // but don't crash the logout request.
-                    error_log("handleLogout: failed to insert revoked_tokens: " . $e->getMessage());
-                }
+            try {
+                $stmt = $pdo->prepare(
+                    "INSERT IGNORE INTO revoked_tokens (jti, user_id, expires_at) VALUES (?, ?, ?)"
+                );
+                $stmt->execute([$payload['jti'], $userId, date('Y-m-d H:i:s', (int)$payload['exp'])]);
+            } catch (PDOException $e) {
+                error_log("handleLogout: failed to insert revoked_tokens: " . $e->getMessage());
             }
-
-            logActivity($pdo, $userId, 'User logout', 'user', $userId, 'Signed out');
+        } elseif (is_string($refreshToken) && $refreshToken !== '') {
+            $userId = JWTHelper::endSession($pdo, $refreshToken);
         }
 
-        send_json_response(1, 1, 200, "Logged out successfully");
-
+        if ($userId) {
+            logActivity($pdo, $userId, 'User logout', 'user', $userId, 'Signed out');
+        }
     } catch (Exception $e) {
-        // Even if token verification fails, we consider logout successful
-        send_json_response(1, 1, 200, "Logged out successfully");
+        error_log("Logout error: " . $e->getMessage());
+        send_json_response(0, 0, 500, "Sign-out could not be completed on the server");
     }
+
+    send_json_response(1, 1, 200, "Logged out successfully");
 }
 
 /**
@@ -326,14 +331,13 @@ function handleTokenRefresh() {
     }
 
     try {
-        // auth_tokens.token stores a SHA-256 hash (see storeRefreshToken),
-        // so the lookup must go through verifyRefreshToken which hashes the
-        // presented token first. Also enforces expiry and active user status.
-        $user = JWTHelper::verifyRefreshToken($pdo, $refreshToken);
+        // Enforces expiry, active user status and single use.
+        $session = JWTHelper::useRefreshToken($pdo, $refreshToken);
 
-        if (!$user) {
+        if (!$session) {
             send_json_response(0, 0, 401, "Invalid or expired refresh token");
         }
+        $user = $session['user'];
 
         // Generate new access token
         $jwtExpiryHours = defined('JWT_EXPIRY_HOURS') ? JWT_EXPIRY_HOURS : 24;
@@ -347,6 +351,7 @@ function handleTokenRefresh() {
 
         send_json_response(1, 1, 200, "Token refreshed successfully", [
             'access_token' => $accessToken,
+            'refresh_token' => $session['refresh_token'] ?? $refreshToken,
             'expires_in' => $tokenExpiry,
             'user' => [
                 'id' => (int)$user['id'],
@@ -359,8 +364,9 @@ function handleTokenRefresh() {
         ]);
 
     } catch (Exception $e) {
+        // Not a 401: the browser ends the session on that, and this token was not refused.
         error_log("Token refresh error: " . $e->getMessage());
-        send_json_response(0, 0, 401, "Token refresh failed");
+        send_json_response(0, 0, 503, "The session could not be renewed right now. Please try again.");
     }
 }
 
@@ -466,30 +472,12 @@ function handleForgotPassword() {
                 'expires_at' => $expiresAt
             ]);
 
-            // Construct reset link.
-            //
-            // Two corrections (2026-09-13): the path was /reset-password, which
-            // 404s -- the page is reset-password.html, served from the domain
-            // root -- and the fallback base was localhost:3000, so with no
-            // FRONTEND_URL set every emailed link pointed at the recipient's own
-            // machine. The fallback is now the host that served this request.
-            $frontendUrl = getenv('FRONTEND_URL');
-            if (!$frontendUrl) {
-                $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-                    || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https')
-                    ? 'https' : 'http';
-                $host = $_SERVER['HTTP_HOST'] ?? '';
-                $frontendUrl = $host !== '' ? $scheme . '://' . $host : '';
-            }
+            // The page is served from the domain root. The address never comes from the
+            // request: whoever asks for the reset controls the Host header.
+            $frontendUrl = getenv('FRONTEND_URL') ?: 'https://ims.bdcms.bharatdatacenter.com';
             $resetLink = rtrim($frontendUrl, '/') . '/reset-password.html?token=' . urlencode($resetToken);
 
-            // Send email
-            require_once __DIR__ . '/../../../core/helpers/EmailHelper.php';
-            $emailSent = EmailHelper::sendPasswordResetEmail($user['email'], $user['username'], $resetLink);
-
-            if (!$emailSent) {
-                error_log("[handleForgotPassword] Failed to send reset email to {$user['email']}");
-            }
+            sendResetEmailAfterResponse($user, $resetLink);
         }
 
         // ALWAYS return success (security: don't leak user existence)
@@ -499,6 +487,29 @@ function handleForgotPassword() {
         error_log("[handleForgotPassword] Database error: " . $e->getMessage());
         send_json_response(0, 0, 500, "An error occurred. Please try again later");
     }
+}
+
+/**
+ * Mail is sent once the answer is on its way. Sending it first made requests for real accounts
+ * slower than for unknown ones, which told the two apart.
+ */
+function sendResetEmailAfterResponse(array $user, $resetLink) {
+    register_shutdown_function(function () use ($user, $resetLink) {
+        ignore_user_abort(true);
+        if (function_exists('fastcgi_finish_request')) {
+            fastcgi_finish_request();
+        } elseif (function_exists('litespeed_finish_request')) {
+            litespeed_finish_request();
+        }
+        try {
+            require_once __DIR__ . '/../../../core/helpers/EmailHelper.php';
+            if (!EmailHelper::sendPasswordResetEmail($user['email'], $user['username'], $resetLink)) {
+                error_log("[handleForgotPassword] Failed to send reset email for user {$user['id']}");
+            }
+        } catch (Throwable $e) {
+            error_log("[handleForgotPassword] Reset email: " . $e->getMessage());
+        }
+    });
 }
 
 /**

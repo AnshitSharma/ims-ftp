@@ -318,63 +318,113 @@ class JWTHelper {
     }
 
     /**
-     * Store refresh token in database
-     * Token is hashed before storage (cannot be recovered; only matched by hash)
+     * Store the refresh token of a new sign-in. Only its hash is stored.
      */
-    public static function storeRefreshToken($pdo, $userId, $refreshToken, $expiresIn = 2592000) {
+    public static function storeRefreshToken($pdo, $userId, $refreshToken, $expiresIn = 604800) {
         try {
-            $expiresAt = date('Y-m-d H:i:s', time() + $expiresIn);
-            $tokenHash = self::hashRefreshToken($refreshToken);
-
-            $stmt = $pdo->prepare("
-                INSERT INTO auth_tokens (user_id, token, created_at, expires_at)
-                VALUES (?, ?, NOW(), ?)
-                ON DUPLICATE KEY UPDATE
-                token = VALUES(token),
-                created_at = NOW(),
-                expires_at = VALUES(expires_at)
-            ");
-
-            return $stmt->execute([$userId, $tokenHash, $expiresAt]);
+            $family = self::rotationReady($pdo) ? bin2hex(random_bytes(16)) : null;
+            return self::insertRefreshToken($pdo, $userId, $refreshToken, date('Y-m-d H:i:s', time() + $expiresIn), $family);
         } catch (PDOException $e) {
             error_log("Error storing refresh token: " . $e->getMessage());
             return false;
         }
     }
 
-    /**
-     * Verify refresh token
-     * Input token is hashed and compared against stored hash
-     */
-    public static function verifyRefreshToken($pdo, $refreshToken) {
-        try {
-            $tokenHash = self::hashRefreshToken($refreshToken);
-
-            $stmt = $pdo->prepare("
-                SELECT u.id, u.username, u.email, u.firstname, u.lastname
-                FROM auth_tokens at
-                JOIN users u ON at.user_id = u.id
-                WHERE at.token = ? AND at.expires_at > NOW() AND u.status = 'active'
-            ");
-            $stmt->execute([$tokenHash]);
-            $user = $stmt->fetch(PDO::FETCH_ASSOC);
-
-            // A-L15: stamp last_used_at against the ONE row whose token was actually
-            // presented. This used to be done per-request in authenticateWithJWT(),
-            // scoped to user_id, which stamped every session the user had and made the
-            // column useless for identifying a stale token.
-            if ($user) {
-                $touch = $pdo->prepare("UPDATE auth_tokens SET last_used_at = NOW() WHERE token = ?");
-                $touch->execute([$tokenHash]);
-            }
-
-            return $user;
-        } catch (PDOException $e) {
-            error_log("Error verifying refresh token: " . $e->getMessage());
-            return false;
+    /** $family is null until seeder 2026_12_24_005 has added the column. */
+    private static function insertRefreshToken($pdo, $userId, $refreshToken, $expiresAt, $family) {
+        $row = [$userId, self::hashRefreshToken($refreshToken), $expiresAt];
+        if ($family === null) {
+            return $pdo->prepare("INSERT INTO auth_tokens (user_id, token, created_at, expires_at) VALUES (?, ?, NOW(), ?)")->execute($row);
         }
+        $row[] = $family;
+        return $pdo->prepare("INSERT INTO auth_tokens (user_id, token, created_at, expires_at, family_id) VALUES (?, ?, NOW(), ?, ?)")->execute($row);
     }
-    
+
+    private static function rotationReady($pdo) {
+        require_once __DIR__ . '/../helpers/SchemaHelper.php';
+        return SchemaHelper::hasColumn($pdo, 'auth_tokens', 'family_id') && SchemaHelper::hasColumn($pdo, 'auth_tokens', 'rotated_at');
+    }
+
+    /** Seconds an exchanged token still works, for tabs that refresh at the same moment. */
+    const ROTATION_GRACE_SECONDS = 60;
+
+    /**
+     * Exchange a refresh token for the next one of the same sign-in, with the same end date.
+     *
+     * An exchanged token presented again after the grace time means two holders, so the whole
+     * sign-in ends. The one exception is a lost answer: if the newer token was never used, the
+     * caller did not receive it. It is retired and another one is issued.
+     *
+     * @return array|null ['user' => row, 'refresh_token' => string|null]; null = refused. The new
+     *                    token is null while the rotation columns are missing.
+     * @throws PDOException when the database cannot answer: that is not a refusal.
+     */
+    public static function useRefreshToken($pdo, $refreshToken) {
+        $rotate = self::rotationReady($pdo);
+        $stmt = $pdo->prepare("
+            SELECT u.id, u.username, u.email, u.firstname, u.lastname, at.id AS token_id, at.expires_at, NOW() AS db_now"
+                . ($rotate ? ", at.family_id, at.rotated_at" : "") . "
+            FROM auth_tokens at
+            JOIN users u ON at.user_id = u.id
+            WHERE at.token = ? AND at.expires_at > NOW() AND u.status = 'active'
+        ");
+        $stmt->execute([self::hashRefreshToken($refreshToken)]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$row) {
+            return null;
+        }
+        $user = array_intersect_key($row, array_flip(['id', 'username', 'email', 'firstname', 'lastname']));
+
+        if (!$rotate) {
+            $pdo->prepare("UPDATE auth_tokens SET last_used_at = NOW() WHERE id = ?")->execute([$row['token_id']]);
+            return ['user' => $user, 'refresh_token' => null];
+        }
+
+        $family = $row['family_id'];
+        if ($row['rotated_at'] !== null
+            && strtotime($row['db_now']) - strtotime($row['rotated_at']) > self::ROTATION_GRACE_SECONDS) {
+            $newer = $pdo->prepare("SELECT COUNT(*) FROM auth_tokens WHERE family_id = ? AND id > ? AND last_used_at IS NOT NULL");
+            $newer->execute([$family, $row['token_id']]);
+            if ((int)$newer->fetchColumn() > 0) {
+                $pdo->prepare("DELETE FROM auth_tokens WHERE family_id = ?")->execute([$family]);
+                error_log("Refresh token used twice: session ended for user {$row['id']}");
+                return null;
+            }
+            $pdo->prepare("UPDATE auth_tokens SET rotated_at = NOW() WHERE family_id = ? AND id > ? AND rotated_at IS NULL")
+                ->execute([$family, $row['token_id']]);
+        }
+
+        // Tokens from before the columns existed get their family here. Two tabs doing this at
+        // once agree on it, because it is derived from the row.
+        if ($family === null) {
+            $family = md5('session-' . $row['token_id'] . '-' . self::hashRefreshToken($refreshToken));
+        }
+        $next = self::generateRefreshToken();
+        self::insertRefreshToken($pdo, $row['id'], $next, $row['expires_at'], $family);
+        $pdo->prepare("UPDATE auth_tokens SET last_used_at = NOW(), family_id = ?, rotated_at = COALESCE(rotated_at, NOW()) WHERE id = ?")
+            ->execute([$family, $row['token_id']]);
+
+        return ['user' => $user, 'refresh_token' => $next];
+    }
+
+    /**
+     * End the sign-in a refresh token belongs to. @return int|null its user id, null if unknown
+     */
+    public static function endSession($pdo, $refreshToken) {
+        $rotate = self::rotationReady($pdo);
+        $stmt = $pdo->prepare("SELECT id, user_id" . ($rotate ? ", family_id" : "") . " FROM auth_tokens WHERE token = ?");
+        $stmt->execute([self::hashRefreshToken($refreshToken)]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$row) {
+            return null;
+        }
+        if (!empty($row['family_id'])) {
+            $pdo->prepare("DELETE FROM auth_tokens WHERE family_id = ?")->execute([$row['family_id']]);
+        }
+        $pdo->prepare("DELETE FROM auth_tokens WHERE id = ?")->execute([$row['id']]);
+        return (int)$row['user_id'];
+    }
+
     /**
      * Clean up expired tokens
      */

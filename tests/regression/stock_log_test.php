@@ -342,7 +342,7 @@ check('editing a user', users('update', ['user_id' => $anna, 'status' => 'inacti
 check('editing nothing writes none', users('update', ['user_id' => $anna, 'status' => 'inactive']) === 200 && !fresh());
 check('deleting a user', users('delete', ['user_id' => $anna]) === 200 && ($row = $one('User deleted')) && strpos($row['notes'], 'anna') !== false);
 
-foreach (['boss', 'nobody-here'] as $name) { (new RateLimiter())->clear("login-fail:$name"); }
+foreach (['boss', 'nobody-here', 'boss:unknown', 'nobody-here:unknown'] as $name) { (new RateLimiter())->clear("login-fail:$name"); }
 check('signing in', ask('handleLogin', ['username' => 'boss', 'password' => 'Right-pass1']) === 200 && ($row = $one('User login')) && $row['user_id'] == 7);
 check('a failed sign-in names the account, not an actor', ask('handleLogin', ['username' => 'boss', 'password' => 'Typed-pass1']) === 401
     && ($row = $one('Login failed')) && $row['user_id'] === null && $row['component_id'] == 7 && strpos(json_encode($row), 'Typed-pass1') === false);
@@ -350,7 +350,7 @@ check('an unknown name is not stored', ask('handleLogin', ['username' => 'nobody
     && ($row = $one('Login failed')) && strpos(json_encode($row), 'nobody-here') === false);
 for ($i = 0; $i < 8; $i++) { ask('handleLogin', ['username' => 'nobody-here', 'password' => 'x']); }
 check('repeated failures stop at the limit', $GLOBALS['answer']['code'] === 429 && count(fresh()) === 4);
-foreach (['boss', 'nobody-here'] as $name) { (new RateLimiter())->clear("login-fail:$name"); }
+foreach (['boss', 'nobody-here', 'boss:unknown', 'nobody-here:unknown'] as $name) { (new RateLimiter())->clear("login-fail:$name"); }
 check('signing out', ask('handleLogout', []) === 200 && $one('User logout'));
 check('changing your password', ask('handleChangePassword', ['current_password' => 'Right-pass1', 'new_password' => 'Other-pass1']) === 200 && $one('Password changed'));
 $pdo->exec("INSERT INTO password_resets VALUES (7, '" . hash('sha256', 'link') . "', '2099-01-01 00:00:00', NULL)");

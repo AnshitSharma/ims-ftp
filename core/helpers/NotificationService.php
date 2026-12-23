@@ -497,24 +497,15 @@ class NotificationService
     }
 
     /**
-     * The UI is served from the domain root, the same host as the API. Same rule
-     * as the password-reset link: FRONTEND_URL when set, else this request's host.
+     * The UI is served from the domain root. Same rule as the password-reset link:
+     * FRONTEND_URL when set, else the live address; never the request's Host header.
      */
     private static function absoluteLink($relative)
     {
         if ($relative === null || $relative === '') {
             return null;
         }
-        $base = getenv('FRONTEND_URL');
-        if (!$base) {
-            $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-                || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
-            $host = $_SERVER['HTTP_HOST'] ?? '';
-            if ($host === '') {
-                return null;
-            }
-            $base = ($https ? 'https' : 'http') . '://' . $host;
-        }
+        $base = getenv('FRONTEND_URL') ?: 'https://ims.bdcms.bharatdatacenter.com';
         return rtrim($base, '/') . '/' . ltrim($relative, '/');
     }
 }
