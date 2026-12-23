@@ -45,7 +45,7 @@ try {
     }
 
     $pipeline = $mgr->getPipeline((int)$pipelineId, true);
-    send_json_response(true, true, 200, "Pipeline cancelled successfully", ['pipeline' => $pipeline]);
+    send_json_response(true, true, 200, $result['message'], ['pipeline' => $pipeline]);
 } catch (Exception $e) {
     error_log("pipeline-cancel error: " . $e->getMessage());
     send_json_response(false, true, 500, "Failed to cancel pipeline");

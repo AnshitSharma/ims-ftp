@@ -4,7 +4,8 @@
  * Action: pipeline-reject
  * Permission: pipeline.act | pipeline.manage
  *
- * Decline a request at its active step. Nothing is performed, the request ends
+ * Decline a request at its active step. Nothing more is performed; the message names
+ * any work an earlier step already ran, which is not undone. The request ends
  * as 'rejected', and the reason is stored so the requester knows what to do
  * next.
  *
@@ -55,7 +56,7 @@ try {
     }
 
     $pipeline = $mgr->getPipeline((int)$pipelineId, true);
-    send_json_response(true, true, 200, "Request rejected — nothing was performed", [
+    send_json_response(true, true, 200, $result['message'], [
         'pipeline' => $pipeline
     ]);
 } catch (Exception $e) {

@@ -481,6 +481,13 @@ class RequestActionExecutor
             return ['valid' => false, 'errors' => ['That network device no longer exists']];
         }
 
+        if ($actionType === 'server.config.update') {
+            $target = $this->locationTarget($payload);
+            if (isset($target['error'])) {
+                return ['valid' => false, 'errors' => [$target['error']]];
+            }
+        }
+
         // A dry run needs the configuration to exist already, so it applies to
         // the actions that name one. server.config.create has nothing to dry-run
         // against, by definition.
@@ -708,7 +715,7 @@ class RequestActionExecutor
                     return $this->createConfiguration($payload, $subjectUserId, $ticketId);
 
                 case 'server.config.update':
-                    return $this->updateConfiguration($payload);
+                    return $this->updateConfiguration($payload, $subjectUserId, $ticketId);
 
                 case 'server.relocate':
                     return $this->relocateServer($payload, $subjectUserId, $ticketId);
@@ -883,6 +890,15 @@ class RequestActionExecutor
             $valid = array_keys(StatusMap::CONFIG_V2_TO_LEGACY);
             if (!in_array($payload['to_status'], $valid, true)) {
                 $errors[] = "Unknown target status '{$payload['to_status']}'. One of: " . implode(', ', $valid);
+            }
+        }
+
+        // move() refuses a rack without a position, so it is asked for before an approval is spent.
+        if ($actionType === 'server.relocate') {
+            $hasBay = !empty($payload['enclosure_uuid']) && !empty($payload['slot_index']);
+            if (!$hasBay && !empty($payload['rack_uuid'])
+                && (!ctype_digit((string)($payload['start_u'] ?? '')) || (int)$payload['start_u'] < 1)) {
+                $errors[] = 'Choose a bay or enter the start U for the rack';
             }
         }
 
@@ -1487,7 +1503,35 @@ class RequestActionExecutor
         ];
     }
 
-    private function updateConfiguration(array $payload)
+    /**
+     * Where a location change on a details request sends the server. The form sends the site's
+     * name; the site itself, and every part inside, has to change with it.
+     *
+     * @return array [] when there is nothing to move, ['location_uuid' => …], or ['error' => …]
+     */
+    private function locationTarget(array $payload)
+    {
+        if (!array_key_exists('location', $payload['fields'])) {
+            return [];
+        }
+        $name = trim((string)$payload['fields']['location']);
+        $stmt = $this->pdo->prepare('SELECT location_uuid FROM locations WHERE name = ? AND is_active = 1 LIMIT 1');
+        $stmt->execute([$name]);
+        $uuid = $stmt->fetchColumn();
+        if (!$uuid) {
+            return ['error' => "The location '$name' does not exist or is retired. Choose one from the list."];
+        }
+        $now = LocationResolver::resolveForConfig($this->pdo, $payload['config_uuid']);
+        if ($now !== null && $now['location_uuid'] === $uuid) {
+            return [];
+        }
+        if ($now !== null && $now['is_racked']) {
+            return ['error' => 'This server is in a rack, so its location is the rack\'s. Raise a Move server request instead.'];
+        }
+        return ['location_uuid' => $uuid];
+    }
+
+    private function updateConfiguration(array $payload, $subjectUserId, $ticketId)
     {
         $stmt = $this->pdo->prepare(
             'SELECT config_uuid, configuration_status FROM server_configurations WHERE config_uuid = ? FOR UPDATE'
@@ -1506,24 +1550,40 @@ class RequestActionExecutor
             ];
         }
 
+        // ServerRelocation writes the location: the site, its name, the parts and the history.
+        $target = $this->locationTarget($payload);
+        if (isset($target['error'])) {
+            return ['success' => false, 'errors' => [$target['error']], 'result' => null];
+        }
+        $changed = [];
+        if ($target) {
+            $moved = ServerRelocation::move($this->pdo, $payload['config_uuid'], $target,
+                ['user_id' => $subjectUserId, 'ticket_id' => $ticketId, 'reason' => 'Location changed by a details request']);
+            if (!$moved['success']) {
+                return ['success' => false, 'errors' => [$moved['message']], 'result' => null];
+            }
+            $changed[] = 'location';
+        }
+
         $sets = [];
         $params = [];
-        $changed = [];
-        foreach (self::UPDATABLE_CONFIG_FIELDS as $field) {
+        foreach (array_diff(self::UPDATABLE_CONFIG_FIELDS, ['location']) as $field) {
             if (array_key_exists($field, $payload['fields'])) {
                 $sets[] = "`$field` = ?";
                 $params[] = trim((string)$payload['fields'][$field]);
                 $changed[] = $field;
             }
         }
-        if (empty($sets)) {
+        if (empty($sets) && !array_key_exists('location', $payload['fields'])) {
             return ['success' => false, 'errors' => ['Nothing to update'], 'result' => null];
         }
 
-        $params[] = $payload['config_uuid'];
-        $this->pdo->prepare(
-            'UPDATE server_configurations SET ' . implode(', ', $sets) . ', updated_at = NOW() WHERE config_uuid = ?'
-        )->execute($params);
+        if ($sets) {
+            $params[] = $payload['config_uuid'];
+            $this->pdo->prepare(
+                'UPDATE server_configurations SET ' . implode(', ', $sets) . ', updated_at = NOW() WHERE config_uuid = ?'
+            )->execute($params);
+        }
 
         return [
             'success' => true,

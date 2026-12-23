@@ -273,6 +273,7 @@ class PipelineManager
         // step on some other request's type.
         $overrides = $this->applyHandoverAssignee($template, $actions, $overrides);
         $resolvedStages = [];
+        $ownerFallbacks = [];
         foreach ($template['stages'] as $stage) {
             $assigneeUserId = null;
             $assigneeRoleId = null;
@@ -288,10 +289,19 @@ class PipelineManager
 
             // Fall back to the template default owner
             if ($assigneeUserId === null && $assigneeRoleId === null && $stage['default_assignee']) {
-                if ($stage['default_assignee']['type'] === 'user') {
-                    $assigneeUserId = (int)$stage['default_assignee']['id'];
+                $defaultId = (int)$stage['default_assignee']['id'];
+                $isUser = $stage['default_assignee']['type'] === 'user';
+                // Checked when the type was saved, but people leave after that. A step nobody
+                // can act on would hold the request for ever, so the admins get it instead.
+                $fallbackRoleId = ($isUser ? $this->userExists($defaultId) : $this->roleHasActiveMember($defaultId))
+                    ? null : $this->adminTeamId();
+                if ($fallbackRoleId !== null) {
+                    $assigneeRoleId = $fallbackRoleId;
+                    $ownerFallbacks[] = $stage['name'];
+                } elseif ($isUser) {
+                    $assigneeUserId = $defaultId;
                 } else {
-                    $assigneeRoleId = (int)$stage['default_assignee']['id'];
+                    $assigneeRoleId = $defaultId;
                 }
             }
 
@@ -469,6 +479,10 @@ class PipelineManager
             // History
             $this->historyService->logHistory($ticketId, 'pipeline_created', null, $template['name'], $userId, "Pipeline started from type '{$template['name']}'");
             $this->historyService->logHistory($ticketId, 'stage_activated', null, $resolvedStages[0]['name'], $userId, "Stage '{$resolvedStages[0]['name']}' activated");
+            foreach ($ownerFallbacks as $stageName) {
+                $this->historyService->logHistory($ticketId, 'stage_reassigned', null, $stageName, $userId,
+                    "Step '{$stageName}' went to the admins: its usual owner is no longer active");
+            }
             $this->notifyStageOwners(
                 'stage_activated',
                 $ticketId,
@@ -649,15 +663,14 @@ class PipelineManager
             // before anything is written and before any effect runs — so a
             // blocked approval leaves the step exactly as it found it.
             //
-            // The lock is what makes this a guarantee: createPipeline() takes
-            // the same row lock before inserting a child, so a child cannot
-            // appear in the gap between this probe and the commit below.
+            // The request lock lockStage() took first is what makes this a guarantee:
+            // createPipeline() takes the same lock before inserting a child, so a
+            // child cannot appear between this probe and the commit below.
             //
             // EVERY step is frozen, not just the one carrying the effect. The
             // prerequisite is a condition on the whole request: advancing its
             // paperwork while the thing it depends on is unresolved only moves
             // the stall further down the line.
-            $this->pdo->prepare("SELECT id FROM tickets WHERE id = ? FOR UPDATE")->execute([$ticketId]);
             $blockers = $this->blockingChildren($ticketId);
             if (!empty($blockers)) {
                 $this->pdo->rollBack();
@@ -871,6 +884,8 @@ class PipelineManager
                 }
             }
 
+            $performed = $this->executedSummaries($ticketId);
+
             // Mark any active stage as skipped
             $this->pdo->prepare("
                 UPDATE ticket_stage_progress SET status = 'skipped', updated_at = NOW()
@@ -887,7 +902,7 @@ class PipelineManager
                 $ticketId
             ]);
 
-            $this->historyService->logHistory($ticketId, 'pipeline_cancelled', $ticket['status'], 'cancelled', $userId, $reason ?: 'Pipeline cancelled');
+            $this->historyService->logHistory($ticketId, 'pipeline_cancelled', $ticket['status'], 'cancelled', $userId, ($reason ?: 'Pipeline cancelled') . self::alreadyDone($performed));
             $this->notifyRequester('pipeline_cancelled', $ticketId, $userId, ['reason' => $reason]);
 
             // A withdrawn prerequisite stops freezing its parent — there is
@@ -896,7 +911,8 @@ class PipelineManager
             $this->notifyParent($ticketId, 'cancelled', $userId);
 
             $this->pdo->commit();
-            return ['success' => true, 'errors' => []];
+            return ['success' => true, 'errors' => [], 'message' => 'Request cancelled'
+                . (self::alreadyDone($performed) ?: ' — nothing was performed')];
         } catch (Exception $e) {
             if ($this->pdo->inTransaction()) {
                 $this->pdo->rollBack();
@@ -1002,7 +1018,8 @@ class PipelineManager
     }
 
     /**
-     * Reject a request: the approver declines, and nothing is performed.
+     * Reject a request: the approver declines, and nothing more is performed. Work an
+     * earlier step ran stays done, so the answer and the history name it.
      *
      * Added 2026-08-23. Approve-or-reject is the entire verb set of the
      * automation model, and until now only half of it existed — the engine
@@ -1066,6 +1083,8 @@ class PipelineManager
                 return ['success' => false, 'errors' => ['Cannot reject your own request (separation of duties)']];
             }
 
+            $performed = $this->executedSummaries($ticketId);
+
             $this->pdo->prepare("
                 UPDATE ticket_stage_progress
                 SET status = 'rejected', completed_at = NOW(), completed_by_user_id = ?,
@@ -1093,7 +1112,7 @@ class PipelineManager
                 $ticket['status'],
                 'rejected',
                 $userId,
-                "Rejected at step '{$stage['name']}': $reason"
+                "Rejected at step '{$stage['name']}': $reason" . self::alreadyDone($performed)
             );
             $this->notifyRequester('pipeline_rejected', $ticketId, $userId, ['step' => $stage['name'], 'reason' => $reason]);
 
@@ -1105,7 +1124,8 @@ class PipelineManager
             $this->notifyParent($ticketId, 'rejected', $userId, $reason);
 
             $this->pdo->commit();
-            return ['success' => true, 'errors' => []];
+            return ['success' => true, 'errors' => [], 'message' => 'Request rejected'
+                . (self::alreadyDone($performed) ?: ' — nothing was performed')];
         } catch (Exception $e) {
             if ($this->pdo->inTransaction()) {
                 $this->pdo->rollBack();
@@ -2667,8 +2687,36 @@ class PipelineManager
         return class_exists('NotificationService');
     }
 
+    /** What this request has already carried out, one line per action. */
+    private function executedSummaries($ticketId)
+    {
+        if (!$this->supportsRequestActions()) {
+            return [];
+        }
+        $stmt = $this->pdo->prepare(
+            "SELECT action_type, payload FROM ticket_actions WHERE ticket_id = ? AND status = 'executed' ORDER BY position"
+        );
+        $stmt->execute([$ticketId]);
+        return array_map(function ($row) {
+            return RequestActionExecutor::summarise($row['action_type'], json_decode((string)$row['payload'], true) ?: []);
+        }, $stmt->fetchAll(PDO::FETCH_ASSOC));
+    }
+
+    /** The sentence for work that ending a request does not undo, or ''. */
+    private static function alreadyDone(array $performed)
+    {
+        return $performed ? '. Already carried out and NOT undone: ' . implode('; ', $performed) : '';
+    }
+
+    /**
+     * The request row is locked first, before any plain read. Under REPEATABLE READ the first
+     * plain read fixes what the transaction sees, so a lock taken later would still show the
+     * request as it was before the wait. Every path locks request, then step.
+     */
     private function lockStage($ticketId, $stageProgressId)
     {
+        $this->pdo->prepare("SELECT id FROM tickets WHERE id = ? FOR UPDATE")->execute([$ticketId]);
+
         $stmt = $this->pdo->prepare("
             SELECT * FROM ticket_stage_progress WHERE id = ? AND ticket_id = ? FOR UPDATE
         ");
@@ -2829,6 +2877,28 @@ class PipelineManager
         $stmt = $this->pdo->prepare("SELECT COUNT(*) FROM users WHERE id = ? AND status = 'active'");
         $stmt->execute([$userId]);
         return $stmt->fetchColumn() > 0;
+    }
+
+    private function roleHasActiveMember($roleId)
+    {
+        $stmt = $this->pdo->prepare("SELECT COUNT(*) FROM user_roles ur JOIN users u ON u.id = ur.user_id
+                                      WHERE ur.role_id = ? AND u.status = 'active'");
+        $stmt->execute([$roleId]);
+        return $stmt->fetchColumn() > 0;
+    }
+
+    /** The admin role, or super_admin when no admin is active; null when neither has anyone. */
+    private function adminTeamId()
+    {
+        foreach (['admin', 'super_admin'] as $name) {
+            $stmt = $this->pdo->prepare("SELECT id FROM roles WHERE name = ?");
+            $stmt->execute([$name]);
+            $id = (int)$stmt->fetchColumn();
+            if ($id && $this->roleHasActiveMember($id)) {
+                return $id;
+            }
+        }
+        return null;
     }
 
     private function roleExists($roleId)
