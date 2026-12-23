@@ -264,9 +264,10 @@ class PipelineTemplateManager
      * @param int $templateId
      * @param array $data
      * @param int $userId
+     * @param string|null $baseUpdatedAt updated_at of the copy the change was made on
      * @return array
      */
-    public function updateTemplate($templateId, $data, $userId)
+    public function updateTemplate($templateId, $data, $userId, $baseUpdatedAt = null)
     {
         $existing = $this->getTemplate($templateId);
         if (!$existing) {
@@ -302,6 +303,16 @@ class PipelineTemplateManager
         try {
             $this->pdo->beginTransaction();
 
+            // Every step is replaced below, so saving an old copy would undo somebody else's edit.
+            $lock = $this->pdo->prepare("SELECT updated_at FROM pipeline_templates WHERE id = ? FOR UPDATE");
+            $lock->execute([$templateId]);
+            if ($baseUpdatedAt !== null && $lock->fetchColumn() !== $baseUpdatedAt) {
+                $this->pdo->rollBack();
+                return ['success' => false, 'stale' => true, 'errors' => [
+                    'Someone else changed this request type while you were editing it. Reload the page and make your change again.'
+                ]];
+            }
+
             $fields = [];
             $params = [];
             if (isset($data['name'])) {
@@ -336,11 +347,10 @@ class PipelineTemplateManager
                 }
             }
 
-            if (!empty($fields)) {
-                $params[] = $templateId;
-                $stmt = $this->pdo->prepare("UPDATE pipeline_templates SET " . implode(', ', $fields) . ", updated_at = NOW() WHERE id = ?");
-                $stmt->execute($params);
-            }
+            $fields[] = 'updated_at = NOW()';
+            $params[] = $templateId;
+            $stmt = $this->pdo->prepare("UPDATE pipeline_templates SET " . implode(', ', $fields) . " WHERE id = ?");
+            $stmt->execute($params);
 
             if ($replacingStages) {
                 $del = $this->pdo->prepare("DELETE FROM pipeline_stages WHERE pipeline_template_id = ?");

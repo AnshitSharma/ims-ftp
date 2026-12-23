@@ -179,15 +179,23 @@ class PipelineManager
             $ceiling = $this->templateActionCeiling($template);
 
             $executor = new RequestActionExecutor($this->pdo);
+            $named = [];
             foreach ($actions as $index => $action) {
                 $label = 'Action ' . ($index + 1);
+
+                foreach (RequestActionExecutor::unitsNamed($action['action_type'], $action['payload']) as $unit) {
+                    if (isset($named[$unit])) {
+                        $errors[] = "$label: action {$named[$unit]} already names the same unit";
+                    }
+                    $named[$unit] = $index + 1;
+                }
 
                 if (!in_array($action['action_type'], $ceiling, true)) {
                     $errors[] = "$label: this request type cannot perform '{$action['action_type']}'";
                     continue;
                 }
 
-                $check = $executor->preflight($action['action_type'], $action['payload']);
+                $check = $executor->preflight($action['action_type'], $action['payload'], $userId);
                 if (!$check['valid']) {
                     foreach ($check['errors'] as $message) {
                         $errors[] = "$label: $message";
@@ -317,6 +325,7 @@ class PipelineManager
                 // already-submitted request is about to grant.
                 'effect_type' => $stage['effect_type'] ?? null,
                 'effect_config' => $stage['effect_config'] ?? null,
+                'instructions' => $stage['instructions'] ?? null,
             ];
         }
 
@@ -434,6 +443,7 @@ class PipelineManager
 
             // Snapshot stages
             $snapshotEffects = $this->supportsStageEffects();
+            $snapshotInstructions = SchemaHelper::hasColumn($this->pdo, 'ticket_stage_progress', 'instructions');
             $insertStage = $snapshotEffects
                 ? $this->pdo->prepare("
                     INSERT INTO ticket_stage_progress
@@ -467,8 +477,13 @@ class PipelineManager
                     $params[] = $rs['effect_type'] === null ? null : $rs['effect_config'];
                 }
                 $insertStage->execute($params);
+                $progressId = (int)$this->pdo->lastInsertId();
                 if ($isFirst) {
-                    $firstStageProgressId = (int)$this->pdo->lastInsertId();
+                    $firstStageProgressId = $progressId;
+                }
+                if ($snapshotInstructions && !empty($rs['instructions'])) {
+                    $this->pdo->prepare('UPDATE ticket_stage_progress SET instructions = ? WHERE id = ?')
+                        ->execute([$rs['instructions'], $progressId]);
                 }
             }
 
@@ -1585,6 +1600,7 @@ class PipelineManager
             $stmt->execute([$ticketId]);
 
             $actions = [];
+            $executor = new RequestActionExecutor($this->pdo);
             foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
                 $payload = json_decode($row['payload'], true);
                 if (!is_array($payload)) {
@@ -1601,6 +1617,8 @@ class PipelineManager
                     // catalogue no longer describes -- display only, and the
                     // panel copes with its absence.
                     'component' => ActionComponentSpec::forPayload($row['action_type'], $payload),
+                    // The exact units and the new values, so the approver sees what will change.
+                    'details' => $executor->details($row['action_type'], $payload, $row['status'] === 'pending', $ticketId),
                     'status' => $row['status'],
                     'result' => $row['result'] ? json_decode($row['result'], true) : null,
                     'executed_at' => $row['executed_at'],
@@ -1756,7 +1774,8 @@ class PipelineManager
                     $configUuid,
                     $gap['component_type'],
                     $gap['component_uuid'],
-                    $gap['serial_number']
+                    $gap['serial_number'],
+                    $gap['inventory_id']
                 );
 
                 if (empty($check['supported']) || ($check['match'] ?? null) !== false) {
@@ -2576,14 +2595,16 @@ class PipelineManager
      */
     private function getStageProgress($ticketId)
     {
-        // Stage name/owner are snapshotted on the progress row; the human-readable
-        // instructions are reference-only and read from the (current) template stage.
+        // Name, owner and instructions are snapshotted on the progress row. Requests from
+        // before 2026_12_24_002 read their instructions from the type, while its step exists.
         //
         // effect_type comes from the SNAPSHOT, not the template: it is how the UI
         // knows which step actually performs the request's work, and it has to be
         // the value this request was raised with — a later edit to the type must
         // not change what an open request says it will do.
         $effectSelect = $this->supportsStageEffects() ? ', sp.effect_type' : '';
+        $instructions = SchemaHelper::hasColumn($this->pdo, 'ticket_stage_progress', 'instructions')
+            ? 'COALESCE(sp.instructions, ps.instructions)' : 'ps.instructions';
         $stmt = $this->pdo->prepare("
             SELECT
                 sp.id, sp.name, sp.position, sp.status,
@@ -2592,7 +2613,7 @@ class PipelineManager
                 sp.claimed_by_user_id, cu.username AS claimed_name, sp.claimed_at,
                 sp.started_at, sp.completed_at,
                 sp.completed_by_user_id, compu.username AS completed_by_name,
-                sp.notes, ps.instructions AS instructions{$effectSelect}
+                sp.notes, {$instructions} AS instructions{$effectSelect}
             FROM ticket_stage_progress sp
             LEFT JOIN users su ON sp.assigned_to_user_id = su.id
             LEFT JOIN roles sr ON sp.assigned_to_role_id = sr.id

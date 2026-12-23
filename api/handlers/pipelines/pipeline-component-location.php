@@ -57,6 +57,7 @@
  */
 
 require_once(__DIR__ . '/../../../core/models/location/LocationResolver.php');
+require_once(__DIR__ . '/../../../core/models/pipelines/PipelineManager.php');
 require_once(__DIR__ . '/../../../core/helpers/RequestHelper.php');
 
 try {
@@ -81,6 +82,13 @@ try {
     // modes: it is what the handover form picks from, and what makes a mismatch
     // warning specific enough to act on.
     $units = LocationResolver::unitOptions($pdo, $componentType, $componentUuid);
+
+    // Another open request may want the same unit. Only a notice: the first approval wins.
+    $named = RequestActionExecutor::openRequestsNaming($pdo);
+    foreach ($units as &$unit) {
+        $unit['also_in'] = $named["$componentType#{$unit['inventory_id']}"] ?? [];
+    }
+    unset($unit);
 
     $check = $configUuid !== ''
         ? LocationResolver::checkComponentForConfig(

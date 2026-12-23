@@ -195,5 +195,35 @@ $part = $pdo->query('SELECT Location, location_uuid FROM cpuinventory')->fetch()
 check('the part inside moved with it', $part['Location'] === 'Jaipur' && $part['location_uuid'] === JAIPUR, json_encode($part));
 check('the move is in the movement history', (int)$pdo->query('SELECT COUNT(*) FROM server_movements')->fetchColumn() === 1);
 
+echo "-- PIPE-012, 015, 016, 034, 036: the exact unit --\n";
+const MODEL = 'dddddddd-0000-4000-8000-000000000001';
+$pdo->exec("INSERT INTO raminventory (ID,UUID,SerialNumber,Status,Location,location_uuid) VALUES
+    (1,'" . MODEL . "','SA',1,'Jaipur','" . JAIPUR . "'),(2,'" . MODEL . "','SB',1,'Noida','" . NOIDA . "')");
+$fit = ['config_uuid' => LOOSE, 'component_type' => 'ram', 'component_uuid' => MODEL];
+check('several free units and none named is refused', strpos($ask('server.component.add', $fit), '2 units of this model are free') !== false, $ask('server.component.add', $fit));
+$at = function ($unit) { global $pdo; return LocationResolver::checkComponentForConfig($pdo, LOOSE, 'ram', MODEL, null, $unit)['match']; };
+check('the location answer is about the named unit', $at(1) === true && $at(2) === false && $at(null) === true, json_encode([$at(1), $at(2), $at(null)]));
+check('a retired site is refused for a handover', $ask('inventory.component.relocate', ['component_type' => 'ram', 'inventory_id' => 1, 'location_uuid' => 'eeeeeeee-0000-4000-8000-000000000001']) !== '');
+check('an unknown server is refused', strpos($ask('server.relocate', ['config_uuid' => MODEL, 'location_uuid' => NOIDA]), 'no longer exists') !== false);
+$pdo->exec("INSERT INTO tickets (id,ticket_number,status) VALUES (900,'T-900','in_progress'),(901,'T-901','in_progress'),(902,'T-902','completed')");
+$pdo->exec("UPDATE tickets SET parent_ticket_id = 900 WHERE id = 901");
+foreach ([900, 901, 902] as $id) {
+    $pdo->prepare("INSERT INTO ticket_actions (ticket_id,position,action_type,payload) VALUES (?,1,'server.component.add',?)")->execute([$id, json_encode($fit + ['inventory_id' => 2])]);
+}
+$named = function ($id) use ($pdo) { return RequestActionExecutor::openRequestsNaming($pdo, $id)['ram#2'] ?? []; };
+check('open requests naming a unit are found', $named(0) === ['T-900', 'T-901'], json_encode($named(0)));
+check('its own prerequisite does not count', $named(900) === [] && $named(901) === [], json_encode([$named(900), $named(901)]));
+$text = json_encode($executor->details('server.component.add', $fit + ['inventory_id' => 2], true, 900), JSON_UNESCAPED_UNICODE);
+check('the approver sees the unit and where it is', strpos($text, 'SN SB') !== false && strpos($text, 'free at Noida') !== false, $text);
+$text = json_encode($executor->details('server.config.update', $edit(LOOSE, ['notes' => 'later']), true, 1), JSON_UNESCAPED_UNICODE);
+check('and the old and new value', strpos($text, 'new → later') !== false, $text);
+
+echo "-- PIPE-037: an old copy of a type cannot be saved --\n";
+$types = new PipelineTemplateManager($pdo);
+$pdo->exec("UPDATE pipeline_templates SET updated_at = 'later', is_active = 0");
+$r = $types->updateTemplate(1, ['description' => 'mine'], 1, 'earlier');
+check('it is refused', !$r['success'] && !empty($r['stale']), json_encode($r));
+check('the current copy is saved', $types->updateTemplate(1, ['description' => 'mine'], 1, 'later')['success']);
+
 echo $fails === 0 ? "ALL PASS\n" : "$fails FAILED\n";
 exit($fails === 0 ? 0 : 1);

@@ -352,6 +352,221 @@ class RequestActionExecutor
     }
 
     /**
+     * The exact units and the new values an action carries, for the approver. Read from the
+     * database, never from names in the payload. Display only.
+     *
+     * @param array $payload
+     * @param bool  $pending also show where the unit is now, and the values being replaced;
+     *                       after the work has run those describe a later state
+     * @param int   $ticketId the request the action belongs to
+     * @return array list of ['label' => string, 'value' => string]
+     */
+    public function details($actionType, array $payload, $pending, $ticketId)
+    {
+        $rows = [];
+        $add = function ($label, $value) use (&$rows) {
+            $value = trim((string)$value);
+            if ($value !== '') {
+                $rows[] = ['label' => $label, 'value' => mb_strlen($value) > 300 ? mb_substr($value, 0, 300) . '…' : $value];
+            }
+        };
+        $type = (string)($payload['component_type'] ?? '');
+        $unit = function ($label, $type, $id, $serial = null) use ($add, $pending, $ticketId) {
+            $add($label, !empty($id) ? $this->unitText($type, (int)$id, $pending, $ticketId)
+                : (!empty($serial) ? "SN $serial" : ''));
+        };
+        $change = function ($label, $old, $new) use ($add, $pending) {
+            $new = is_scalar($new) && trim((string)$new) !== '' ? (string)$new : '(empty)';
+            $old = is_scalar($old) && trim((string)$old) !== '' ? (string)$old : '(empty)';
+            $add($label, $pending ? "$old → $new" : $new);
+        };
+
+        try {
+            switch ($actionType) {
+                case 'server.component.add':
+                    $unit('Unit', $type, $payload['inventory_id'] ?? null, $payload['serial_number'] ?? null);
+                    $add('Slot', $payload['slot_position'] ?? '');
+                    break;
+                case 'server.component.remove':
+                    $unit('Coming out', $type, $payload['inventory_id'] ?? null, $payload['serial_number'] ?? null);
+                    break;
+                case 'server.component.replace':
+                    $old = ActionComponentSpec::describe($type, (string)($payload['old_component_uuid'] ?? ''));
+                    $add('Model coming out', $old['name'] ?? '');
+                    $unit('Coming out', $type, $payload['old_inventory_id'] ?? null, $payload['old_serial_number'] ?? null);
+                    $unit('Going in', $type, $payload['new_inventory_id'] ?? null, $payload['serial_number'] ?? null);
+                    $add('Slot', $payload['slot_position'] ?? '');
+                    break;
+                case 'inventory.component.relocate':
+                    $unit('Unit', $type, $payload['inventory_id'] ?? null);
+                    $add('Shelf', $payload['store_location'] ?? '');
+                    break;
+                case 'inventory.device.rack':
+                case 'inventory.device.unrack':
+                    $unit('Unit', 'networkdevice', $payload['inventory_id'] ?? null);
+                    $add('Shelf', $payload['store_location'] ?? '');
+                    break;
+                case 'inventory.component.edit':
+                    $unit('Unit', $type, $payload['inventory_id'] ?? null);
+                    $now = $this->unitRow($type, (int)($payload['inventory_id'] ?? 0)) ?: [];
+                    $status = ['0' => 'Failed', '1' => 'Available', '2' => 'In use'];
+                    foreach ((array)($payload['data'] ?? []) as $field => $value) {
+                        $old = $now[$field] ?? null;
+                        if ($field === 'Status') {
+                            $old = $status[(string)$old] ?? $old;
+                            $value = is_scalar($value) ? ($status[(string)$value] ?? $value) : $value;
+                        }
+                        $change(trim(preg_replace('/(?<=[a-z])(?=[A-Z])|_/', ' ', (string)$field)), $old, $value);
+                    }
+                    break;
+                case 'server.config.update':
+                    $stmt = $this->pdo->prepare('SELECT * FROM server_configurations WHERE config_uuid = ? LIMIT 1');
+                    $stmt->execute([$payload['config_uuid'] ?? '']);
+                    $now = $stmt->fetch(PDO::FETCH_ASSOC) ?: [];
+                    foreach ((array)($payload['fields'] ?? []) as $field => $value) {
+                        $change(ucfirst(str_replace('_', ' ', (string)$field)), $now[$field] ?? null, $value);
+                    }
+                    break;
+                case 'server.config.create':
+                    $add('Description', $payload['description'] ?? '');
+                    break;
+            }
+            $add('Reason', $payload['reason'] ?? '');
+            $add('Note', $payload['notes'] ?? '');
+        } catch (Throwable $e) {
+            error_log('RequestActionExecutor::details error: ' . $e->getMessage());
+        }
+        return $rows;
+    }
+
+    /** One stock row, or null. The type is checked, because it becomes a table name. */
+    private function unitRow($type, $id)
+    {
+        if ($id <= 0 || !in_array($type, WorkflowConfig::getValidComponentTypes(), true)) {
+            return null;
+        }
+        $stmt = $this->pdo->prepare("SELECT * FROM `{$type}inventory` WHERE ID = ? LIMIT 1");
+        $stmt->execute([$id]);
+        return $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
+    }
+
+    private function unitText($type, $id, $pending, $ticketId)
+    {
+        $unit = $this->unitRow($type, $id);
+        if ($unit === null) {
+            return "record #$id" . ($pending ? ', which no longer exists' : '');
+        }
+        $bits = [!empty($unit['AssetTag']) ? $unit['AssetTag'] : "record #$id",
+                 !empty($unit['SerialNumber']) ? "SN {$unit['SerialNumber']}" : 'no serial recorded'];
+        if ($pending) {
+            $site = trim((string)($unit['Location'] ?? ''));
+            if (!empty($unit['ServerUUID'])) {
+                $stmt = $this->pdo->prepare('SELECT server_name FROM server_configurations WHERE config_uuid = ? LIMIT 1');
+                $stmt->execute([$unit['ServerUUID']]);
+                $bits[] = 'in ' . ($stmt->fetchColumn() ?: 'a server');
+            } else {
+                $status = ['0' => 'failed', '1' => 'free', '2' => 'in use'];
+                $bits[] = ($status[(string)$unit['Status']] ?? 'unknown') . ($site !== '' ? " at $site" : '');
+            }
+            $others = self::openRequestsNaming($this->pdo, $ticketId)["$type#$id"] ?? [];
+            if ($others) {
+                $bits[] = 'also named in #' . implode(', #', $others);
+            }
+        }
+        return implode(' · ', $bits);
+    }
+
+    /** The units one action names, as "type#id". */
+    public static function unitsNamed($actionType, array $payload)
+    {
+        $type = strpos((string)$actionType, 'inventory.device.') === 0
+            ? 'networkdevice' : (string)($payload['component_type'] ?? '');
+        $units = [];
+        foreach (['inventory_id', 'old_inventory_id', 'new_inventory_id'] as $key) {
+            if (!empty($payload[$key]) && ctype_digit((string)$payload[$key])) {
+                $units[] = $type . '#' . (int)$payload[$key];
+            }
+        }
+        return $units;
+    }
+
+    /**
+     * Which open requests already name which unit: "type#id" => [ticket numbers].
+     * A request, its parent and its prerequisites are one piece of work and do not count
+     * against each other. Nothing is reserved: the first approval wins.
+     */
+    public static function openRequestsNaming($pdo, $ticketId = 0)
+    {
+        try {
+            $hasParent = SchemaHelper::hasColumn($pdo, 'tickets', 'parent_ticket_id');
+            $stmt = $pdo->query("SELECT t.id, t.ticket_number, " . ($hasParent ? 't.parent_ticket_id' : 'NULL') . " AS parent_id,
+                                        a.action_type, a.payload
+                                   FROM ticket_actions a JOIN tickets t ON t.id = a.ticket_id
+                                  WHERE a.status = 'pending' AND t.status IN ('draft', 'in_progress') ORDER BY t.id");
+            $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        } catch (Throwable $e) {
+            error_log('RequestActionExecutor::openRequestsNaming error: ' . $e->getMessage());
+            return [];
+        }
+        $parentOf = array_column($rows, 'parent_id', 'id');
+        $named = [];
+        foreach ($rows as $row) {
+            if ($ticketId && ((int)$row['id'] === (int)$ticketId || (int)$row['parent_id'] === (int)$ticketId
+                || (int)($parentOf[$ticketId] ?? 0) === (int)$row['id'])) {
+                continue;
+            }
+            foreach (self::unitsNamed($row['action_type'], json_decode($row['payload'], true) ?: []) as $unit) {
+                $named[$unit][$row['id']] = $row['ticket_number'];
+            }
+        }
+        return array_map('array_values', $named);
+    }
+
+    /**
+     * What is already wrong with an action that no command can dry-run, or null. A full rack
+     * is not checked here: it may be free by the time the request is approved.
+     */
+    private function stateProblem($actionType, array $payload, $userId)
+    {
+        $exists = function ($sql, $value) {
+            $stmt = $this->pdo->prepare($sql);
+            $stmt->execute([$value]);
+            return $stmt->fetchColumn() !== false;
+        };
+        if (!empty($payload['location_uuid']) && SchemaHelper::hasTable($this->pdo, 'locations')
+            && !$exists('SELECT 1 FROM locations WHERE location_uuid = ? AND is_active = 1', $payload['location_uuid'])) {
+            return 'That location does not exist or has been retired';
+        }
+        if (!empty($payload['rack_uuid']) && !$exists('SELECT 1 FROM racks WHERE rack_uuid = ?', $payload['rack_uuid'])) {
+            return 'That rack no longer exists';
+        }
+        if (in_array($actionType, ['server.relocate', 'server.config.update'], true)
+            && !$exists('SELECT 1 FROM server_configurations WHERE config_uuid = ?', $payload['config_uuid'])) {
+            return 'That server no longer exists';
+        }
+        if ($actionType === 'server.config.create' && empty($payload['is_virtual']) && !empty($payload['serial_number'])
+            && $exists('SELECT 1 FROM server_configurations WHERE serial_number = ?', trim((string)$payload['serial_number']))) {
+            return "Another server already has serial number {$payload['serial_number']}";
+        }
+
+        // These change one stock record, so the real change is tried and taken back.
+        $try = ['inventory.component.add' => 'addInventoryComponent', 'inventory.component.edit' => 'editInventoryComponent',
+                'inventory.component.relocate' => 'relocateComponent'][$actionType] ?? null;
+        if ($try === null || $this->pdo->inTransaction()) {
+            return null;
+        }
+        $this->pdo->beginTransaction();
+        try {
+            $result = $this->$try($payload, $userId);
+        } finally {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+        }
+        return $result['success'] ? null : implode('; ', $result['errors']);
+    }
+
+    /**
      * A readable name for the network device a rack/unrack action is about. The
      * model name is only present when the client sent it (this is static and has
      * no PDO), so it falls back to the serial, then the inventory id -- the things
@@ -461,7 +676,7 @@ class RequestActionExecutor
      *
      * @return array ['valid' => bool, 'errors' => string[], 'deferred' => array|null]
      */
-    public function preflight($actionType, array $payload)
+    public function preflight($actionType, array $payload, $userId = 0)
     {
         $errors = $this->validateShape($actionType, $payload);
         if (!empty($errors)) {
@@ -494,6 +709,26 @@ class RequestActionExecutor
             }
         }
 
+        try {
+            $problem = $this->stateProblem($actionType, $payload, $userId);
+        } catch (Throwable $e) {
+            error_log('RequestActionExecutor::stateProblem error: ' . $e->getMessage());
+            $problem = 'Could not check this action.';
+        }
+        if ($problem !== null) {
+            return ['valid' => false, 'errors' => [$problem]];
+        }
+
+        // Several free units and none named: the approval would pick one by itself.
+        if (in_array($actionType, ['server.component.add', 'server.component.replace'], true)) {
+            $gap = self::stockGap($actionType, $payload);
+            $counts = $gap['inventory_id'] === null && $gap['serial_number'] === null
+                ? self::stockCounts($this->pdo, $gap['component_type'], $gap['component_uuid']) : null;
+            if ($counts !== null && $counts['free'] > 1) {
+                return ['valid' => false, 'errors' => ["{$counts['free']} units of this model are free. Choose which one to fit."]];
+            }
+        }
+
         // A dry run needs the configuration to exist already, so it applies to
         // the actions that name one. server.config.create has nothing to dry-run
         // against, by definition.
@@ -509,7 +744,8 @@ class RequestActionExecutor
                 }
             }
         } catch (CommandFailed $e) {
-            $deferrable = $e->errorType === 'inventory_component_not_found'
+            $deferrable = ($e->errorType === 'inventory_component_not_found'
+                    && self::stockGap($actionType, $payload)['inventory_id'] === null)
                 || ($e->errorType === 'component_unavailable'
                     && $this->isPureStockShortage($actionType, $payload));
 
@@ -571,7 +807,7 @@ class RequestActionExecutor
      *
      * The narrowing that keeps the old rule where it was right. Two cases are
      * still refusals and must stay so:
-     *   - a NAMED SERIAL. They asked for one physical unit; recording a
+     *   - a NAMED UNIT, by serial or by record. They asked for one physical unit; recording a
      *     different one does not hand it to them, so a prerequisite request
      *     would satisfy nothing.
      *   - a model that still has a FREE unit. Something else refused that add,
@@ -584,7 +820,7 @@ class RequestActionExecutor
     private function isPureStockShortage($actionType, array $payload)
     {
         $gap = self::stockGap($actionType, $payload);
-        if ($gap['serial_number'] !== null) {
+        if ($gap['serial_number'] !== null || $gap['inventory_id'] !== null) {
             return false;
         }
 
@@ -653,11 +889,12 @@ class RequestActionExecutor
      * naming a specific unit, and the record they are about to raise should be
      * for that unit rather than an unlabelled one.
      *
-     * @return array{reason:string, component_type:string, component_uuid:string, serial_number:?string}
+     * @return array{reason:string, component_type:string, component_uuid:string, serial_number:?string, inventory_id:?int}
      */
     public static function stockGap($actionType, array $payload)
     {
         $uuidKey = $actionType === 'server.component.replace' ? 'new_component_uuid' : 'component_uuid';
+        $unitKey = $actionType === 'server.component.replace' ? 'new_inventory_id' : 'inventory_id';
 
         return [
             'reason'          => 'stock_missing',
@@ -666,6 +903,7 @@ class RequestActionExecutor
             'serial_number'   => isset($payload['serial_number']) && $payload['serial_number'] !== ''
                 ? (string)$payload['serial_number']
                 : null,
+            'inventory_id'    => !empty($payload[$unitKey]) ? (int)$payload[$unitKey] : null,
         ];
     }
 
@@ -1305,7 +1543,8 @@ class RequestActionExecutor
                 $payload['config_uuid'],
                 $payload['component_type'],
                 $componentUuid,
-                isset($payload['serial_number']) ? $payload['serial_number'] : null
+                isset($payload['serial_number']) ? $payload['serial_number'] : null,
+                self::stockGap($actionType, $payload)['inventory_id']
             );
         } catch (Throwable $e) {
             // A resolver failure must not block an approval. Logged loudly.

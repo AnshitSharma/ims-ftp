@@ -769,7 +769,7 @@ class LocationResolver
      *               units_here:int, units_elsewhere:array, unit:array|null,
      *               reason:string}
      */
-    public static function checkComponentForConfig($pdo, $configUuid, $type, $componentUuid, $serialNumber = null)
+    public static function checkComponentForConfig($pdo, $configUuid, $type, $componentUuid, $serialNumber = null, $inventoryId = null)
     {
         $blank = [
             'supported'       => false,
@@ -818,9 +818,11 @@ class LocationResolver
         $units = self::unitsForModel($pdo, $type, $componentUuid, true);
 
         // --- one named unit: the answer is about that unit alone --------------
-        if ($serialNumber !== null && $serialNumber !== '') {
+        if ($inventoryId !== null || ($serialNumber !== null && $serialNumber !== '')) {
             foreach ($units as $u) {
-                if (isset($u['SerialNumber']) && (string)$u['SerialNumber'] === (string)$serialNumber) {
+                if ($inventoryId !== null
+                    ? (int)$u['ID'] === (int)$inventoryId
+                    : isset($u['SerialNumber']) && (string)$u['SerialNumber'] === (string)$serialNumber) {
                     $result['unit'] = $u;
                     break;
                 }

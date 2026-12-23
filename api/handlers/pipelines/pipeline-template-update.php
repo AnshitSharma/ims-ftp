@@ -27,6 +27,8 @@ try {
     $templateId = RequestHelper::requireNumeric('template_id', "template_id is required and must be numeric");
 
     $data = [];
+    // updated_at of the copy being edited (optional): a save made from an old copy is refused.
+    $baseUpdatedAt = trim((string)($_POST['base_updated_at'] ?? ''));
     if (array_key_exists('name', $_POST)) {
         $data['name'] = $_POST['name'];
     }
@@ -58,10 +60,10 @@ try {
     }
 
     $mgr = new PipelineTemplateManager($pdo);
-    $result = $mgr->updateTemplate((int)$templateId, $data, $user_id);
+    $result = $mgr->updateTemplate((int)$templateId, $data, $user_id, $baseUpdatedAt !== '' ? $baseUpdatedAt : null);
 
     if (!$result['success']) {
-        send_json_response(false, true, 400, "Failed to update pipeline type", ['errors' => $result['errors']]);
+        send_json_response(false, true, !empty($result['stale']) ? 409 : 400, "Failed to update pipeline type", ['errors' => $result['errors']]);
         exit;
     }
 

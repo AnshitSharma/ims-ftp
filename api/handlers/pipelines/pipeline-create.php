@@ -124,6 +124,8 @@ try {
     // No key, or no table yet, is exactly the behaviour before this existed.
     $idempotencyKey = trim((string)($_POST['idempotency_key'] ?? ''));
     $keyClaimed = false;
+    // What was sent, so a changed form is not answered with the first one's request.
+    $contentHash = hash('sha256', json_encode([$templateId, array_merge($data, ['parent_ticket_id' => (string)$data['parent_ticket_id']])]));
     if ($idempotencyKey !== '' && SchemaHelper::hasTable($pdo, 'bulk_operation_keys')) {
         if (strlen($idempotencyKey) > 100) {
             send_json_response(false, true, 400, "idempotency_key must be 100 characters or fewer", null);
@@ -146,6 +148,14 @@ try {
 
             if ($row && $row['response_json'] !== null) {
                 $replay = json_decode($row['response_json'], true);
+                if (isset($replay['content_hash']) && $replay['content_hash'] !== $contentHash) {
+                    send_json_response(false, true, 409,
+                        "Request #{$replay['ticket_number']} was already created from this form, before your last changes. "
+                        . 'Open it from the list. Submit again only if you want a second request.',
+                        ['already_created' => ['pipeline_id' => $replay['pipeline_id'], 'ticket_number' => $replay['ticket_number']]]);
+                    exit;
+                }
+                unset($replay['content_hash']);
                 send_json_response(true, true, (int)$row['http_code'], "Pipeline created successfully",
                     is_array($replay) ? $replay : []);
                 exit;
@@ -199,7 +209,7 @@ try {
             $pdo->prepare(
                 "UPDATE bulk_operation_keys SET http_code = 201, response_json = ?, completed_at = NOW()
                   WHERE user_id = ? AND module = 'pipeline' AND idempotency_key = ?"
-            )->execute([json_encode($payload), $user_id, $idempotencyKey]);
+            )->execute([json_encode($payload + ['content_hash' => $contentHash]), $user_id, $idempotencyKey]);
         } catch (Throwable $e) {
             error_log("pipeline-create: could not record idempotency result: " . $e->getMessage());
         }
