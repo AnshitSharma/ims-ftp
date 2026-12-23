@@ -133,6 +133,10 @@ function handleUserOperations($operation, $user) {
                 if (!assignRoleToUser($pdo, $userId, $resolvedRoleId)) {
                     throw new RuntimeException('role_failed');
                 }
+                recordActivity($pdo, $user['id'], 'User created', 'user', (int)$userId,
+                    "Created user $username with role ID $resolvedRoleId", null,
+                    ['username' => $username, 'email' => $email, 'firstname' => $firstname,
+                     'lastname' => $lastname, 'role_id' => $resolvedRoleId]);
                 $pdo->commit();
             } catch (Throwable $e) {
                 if ($pdo->inTransaction()) {
@@ -183,9 +187,22 @@ function handleUserOperations($operation, $user) {
 
             $deactivating = isset($updateData['status']) && $updateData['status'] !== 'active';
 
+            $before = getUserById($pdo, $targetUserId);
             $success = updateUser($pdo, $targetUserId, $updateData);
 
             if ($success) {
+                $new = $before ? array_filter($updateData, function ($value, $field) use ($before) {
+                    return (string)$value !== (string)$before[$field];
+                }, ARRAY_FILTER_USE_BOTH) : [];
+                if ($new) {
+                    $old = array_intersect_key($before, $new);
+                    $parts = [];
+                    foreach ($new as $field => $value) {
+                        $parts[] = "$field: {$old[$field]} -> $value";
+                    }
+                    logActivity($pdo, $user['id'], 'User updated', 'user', $targetUserId,
+                        "Updated user {$before['username']}. " . implode('; ', $parts), $old, $new);
+                }
                 if ($deactivating) {
                     // Refresh and reset tokens are credentials of their own and
                     // outlived deactivation until 2026-09-13.
@@ -224,9 +241,13 @@ function handleUserOperations($operation, $user) {
             // retire when audit rows (Requests, request history) reference the
             // account and a hard delete would destroy the trail. Both are a
             // success for the admin — the account is gone as far as access goes.
+            $before = getUserById($pdo, $targetUserId);
             $result = deleteUser($pdo, $targetUserId);
 
             if (!empty($result['ok'])) {
+                logActivity($pdo, $user['id'], 'User deleted', 'user', $targetUserId,
+                    ($result['mode'] === 'retired' ? 'Retired user ' : 'Deleted user ') . ($before['username'] ?? "#$targetUserId"),
+                    $before ?: null);
                 send_json_response(1, 1, 200, $result['message'], [
                     'user_id' => (int)$targetUserId,
                     'mode'    => $result['mode']

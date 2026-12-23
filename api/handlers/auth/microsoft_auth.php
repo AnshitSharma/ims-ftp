@@ -261,7 +261,9 @@ function handleMicrosoftCallback() {
 
         error_log("Microsoft sign-in successful for user: {$user['username']} (ID: {$user['id']})");
 
-        send_json_response(1, 1, 200, "Login successful", buildUserSession($pdo, $user, $rememberMe));
+        $session = buildUserSession($pdo, $user, $rememberMe);
+        logActivity($pdo, $user['id'], 'User login', 'user', $user['id'], 'Signed in with Microsoft');
+        send_json_response(1, 1, 200, "Login successful", $session);
 
     } catch (PDOException $e) {
         error_log('auth-microsoft_callback database error: ' . $e->getMessage());

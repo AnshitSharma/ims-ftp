@@ -153,6 +153,7 @@ function handleLogin() {
 
         if (!$user) {
             $loginLimiter->hit($failKey, $failWindow);
+            logFailedLogin($pdo, $username);
             error_log("Authentication failed for: $username");
             send_json_response(0, 0, 401, "Invalid credentials");
         }
@@ -169,11 +170,31 @@ function handleLogin() {
 
         error_log("Login successful for user: $username (ID: " . $user['id'] . ")");
 
-        send_json_response(1, 1, 200, "Login successful", buildUserSession($pdo, $user, $rememberMe));
+        $session = buildUserSession($pdo, $user, $rememberMe);
+        logActivity($pdo, $user['id'], 'User login', 'user', $user['id'], 'Signed in with a password');
+        send_json_response(1, 1, 200, "Login successful", $session);
 
     } catch (Exception $e) {
         error_log("Login error: " . $e->getMessage());
         send_json_response(0, 0, 500, "Login failed");
+    }
+}
+
+/**
+ * One row per failed sign-in, against the account when there is one. What was typed is not
+ * stored: people type passwords into the username box. The limits above cap the number of rows,
+ * because a throttled attempt is answered before it reaches this.
+ */
+function logFailedLogin($pdo, $username) {
+    try {
+        $stmt = $pdo->prepare("SELECT id, username, status FROM users WHERE username = ?");
+        $stmt->execute([$username]);
+        $account = $stmt->fetch(PDO::FETCH_ASSOC);
+        logActivity($pdo, null, 'Login failed', 'user', $account ? (int)$account['id'] : null,
+            $account ? "Failed sign-in for {$account['username']} (account {$account['status']})"
+                     : 'Failed sign-in for a username that does not exist');
+    } catch (Exception $e) {
+        error_log("logFailedLogin: " . $e->getMessage());
     }
 }
 
@@ -280,6 +301,8 @@ function handleLogout() {
                     error_log("handleLogout: failed to insert revoked_tokens: " . $e->getMessage());
                 }
             }
+
+            logActivity($pdo, $userId, 'User logout', 'user', $userId, 'Signed out');
         }
 
         send_json_response(1, 1, 200, "Logged out successfully");
@@ -593,6 +616,8 @@ function handleResetPassword() {
             throw $e;
         }
 
+        logActivity($pdo, $resetRecord['user_id'], 'Password changed', 'user', $resetRecord['user_id'],
+            'Password set with an emailed reset link');
         error_log("[handleResetPassword] Password successfully reset for user_id {$resetRecord['user_id']}");
 
         send_json_response(1, 1, 200, "Password has been reset successfully. Please login with your new password.");
@@ -692,6 +717,7 @@ function handleChangePassword() {
             throw $e;
         }
 
+        logActivity($pdo, $userId, 'Password changed', 'user', $userId, 'Changed their own password');
         error_log("[handleChangePassword] Password changed for user_id {$userId}");
 
         send_json_response(1, 1, 200, "Password changed successfully. Please login again with your new password.");
