@@ -14,6 +14,7 @@ commit="$(cat "$b/commit")"
 
 case "$dest" in ""|"/"|"$HOME"|"$HOME/") echo "refusing this deploy path"; exit 1 ;; esac
 [ -d "$dest" ] || { echo "deploy path does not exist on the server"; exit 1; }
+[ -s "$b/manifest" ] || { echo "refusing an empty bundle"; exit 1; }
 
 state_dir="$HOME/.deploy-state"
 prev="$state_dir/$name.manifest"
@@ -49,6 +50,13 @@ while IFS= read -r f; do
 done < "$b/manifest"
 
 if [ -f "$prev" ]; then
+  # Plain files, not process substitution: this server has no /dev/fd.
+  if ! { LC_ALL=C sort -u "$prev" > "$b/before" &&
+         LC_ALL=C sort -u "$b/manifest" > "$b/after" &&
+         LC_ALL=C comm -23 "$b/before" "$b/after" > "$b/deletes"; }; then
+    fail "could not work out which files to delete"
+    : > "$b/deletes"
+  fi
   while IFS= read -r f; do
     unsafe "$f" && continue
     t="$dest/$f"
@@ -58,14 +66,15 @@ if [ -f "$prev" ]; then
       rm -f "$t" || { fail "$f (delete)"; continue; }
     fi
     deleted=$((deleted + 1))
-  done < <(LC_ALL=C comm -23 <(LC_ALL=C sort -u "$prev") <(LC_ALL=C sort -u "$b/manifest"))
+  done < "$b/deletes"
 else
   echo "no previous deploy recorded, so nothing is deleted this time"
 fi
 
 echo "added $added, updated $updated, deleted $deleted, unchanged $same, failed $failed"
-if [ "$dry" = 1 ]; then echo "dry run: the server was not changed"; exit 0; fi
+if [ "$dry" = 1 ]; then echo "dry run: the server was not changed"; fi
 [ "$failed" -eq 0 ] || exit 1
+[ "$dry" = 1 ] && exit 0
 
 # Recorded only after a clean run, so a failed delete is retried by the next deploy.
 mkdir -p "$state_dir" &&

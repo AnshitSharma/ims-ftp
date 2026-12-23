@@ -19,7 +19,39 @@ permissions:
   contents: read
 
 jobs:
+  # Runs first and holds no server secrets. A failure here means nothing is deployed.
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CATALOGUE_KEY: ${{ secrets.CATALOGUE_KEY }}
+    steps:
+      - uses: actions/checkout@v5
+
+      # The spec catalogue is in the private IMS-Frontend repository. CATALOGUE_KEY is a read-only
+      # deploy key for it; until that secret exists, the tests that need the catalogue are skipped.
+      - name: Fetch the catalogue
+        if: env.CATALOGUE_KEY != ''
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ github.repository_owner }}/IMS-Frontend
+          ssh-key: ${{ secrets.CATALOGUE_KEY }}
+          path: .catalogue
+          sparse-checkout: ims-data
+      - name: Link the catalogue
+        if: env.CATALOGUE_KEY != ''
+        run: ln -s "$GITHUB_WORKSPACE/.catalogue/ims-data" ../ims-data
+      - name: Note the missing catalogue
+        if: env.CATALOGUE_KEY == ''
+        run: echo "::warning::CATALOGUE_KEY is not set, so the catalogue tests are skipped"
+
+      - name: Lint and test
+        run: php tests/run_tests.php
+      - name: Test the deploy script
+        run: bash tests/deploy_apply_test.sh
+
   deploy:
+    needs: checks
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
