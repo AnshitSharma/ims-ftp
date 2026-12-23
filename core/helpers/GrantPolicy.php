@@ -139,8 +139,13 @@ final class GrantPolicy
     {
         $wanted = [];
         foreach ($permissions as $permissionId => $granted) {
+            // PHP turns every plain whole-number key into an int. Anything else, such as
+            // '4.6', could be checked here as one ID and rounded to another by the database.
+            if (!is_int($permissionId) || $permissionId < 1) {
+                send_json_response(0, 1, 400, "Permission IDs must be whole numbers");
+            }
             if ($granted) {
-                $wanted[] = (int)$permissionId;
+                $wanted[] = $permissionId;
             }
         }
         if (empty($wanted)) {
@@ -151,8 +156,13 @@ final class GrantPolicy
         $stmt = $pdo->prepare("SELECT id, name FROM permissions WHERE id IN ($placeholders)");
         $stmt->execute($wanted);
 
+        $found = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        if (count($found) !== count($wanted)) {
+            send_json_response(0, 1, 400, "Unknown permission ID");
+        }
+
         $missing = [];
-        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $permission) {
+        foreach ($found as $permission) {
             if (!hasPermission($pdo, $permission['name'], $actor['id'])) {
                 $missing[] = $permission['name'];
             }

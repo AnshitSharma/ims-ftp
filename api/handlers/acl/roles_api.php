@@ -116,6 +116,12 @@ switch ($operation) {
             send_json_response(0, 1, 400, "Role name can only contain lowercase letters, numbers, and underscores");
         }
 
+        // Every account created without a role gets the default one, so choosing it needs the
+        // same right as assigning a role.
+        if ($isDefault && !hasPermission($pdo, 'users.manage_roles', $user['id'])) {
+            send_json_response(0, 1, 403, "You don't have permission to choose the default role");
+        }
+
         if ($permissions !== null) {
             requireGrantPolicy();
             GrantPolicy::assertMayGrantPermissions($pdo, $user, $permissions);
@@ -176,6 +182,9 @@ switch ($operation) {
             if ($makeDefault) {
                 // Every account created without a role gets this one, so it needs the same
                 // right as assigning it.
+                if (!hasPermission($pdo, 'users.manage_roles', $user['id'])) {
+                    send_json_response(0, 1, 403, "You don't have permission to choose the default role");
+                }
                 requireGrantPolicy();
                 GrantPolicy::assertMayAssignRole($pdo, $user, $roleId);
             }
@@ -324,6 +333,16 @@ switch ($operation) {
         
         // Optional: the role this one takes the place of, swapped in one step.
         $replaceRoleId = $_POST['replace_role_id'] ?? '';
+
+        // Whole numbers only: the database reads '4.0' as role 4, a text comparison does not.
+        foreach ([$userId, $roleId, $replaceRoleId ?: 1] as $id) {
+            if (!is_scalar($id) || !ctype_digit((string)$id)) {
+                send_json_response(0, 1, 400, "User and role IDs must be whole numbers");
+            }
+        }
+        $userId = (int)$userId;
+        $roleId = (int)$roleId;
+        $replaceRoleId = (int)$replaceRoleId;
 
         requireGrantPolicy();
         GrantPolicy::assertMayAssignRole($pdo, $user, $roleId);

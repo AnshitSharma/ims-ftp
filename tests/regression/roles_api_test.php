@@ -32,7 +32,8 @@ function userHasRole($pdo, $userId, $role) {
     return (bool)$stmt->fetchColumn();
 }
 // The endpoint gate is not under test. The permission named not.held is one nobody holds.
-function hasPermission($pdo, $permission, $userId) { return $permission !== 'not.held'; }
+$denied = ['not.held'];
+function hasPermission($pdo, $permission, $userId) { return !in_array($permission, $GLOBALS['denied'], true); }
 function requireGrantPolicy() { require_once dirname(__DIR__, 2) . '/core/helpers/GrantPolicy.php'; }
 function logActivity() {}
 
@@ -83,6 +84,20 @@ check('chosen permissions are saved in the same call', permissionsOf($r['data'][
 $r = call('create', $new + ['name' => 'toomuch', 'permissions' => [4 => '1']]);
 check('a permission the caller does not hold is refused', $r['code'] === 403);
 check('and no role is left behind', column("SELECT COUNT(*) FROM roles WHERE name = 'toomuch'") === [0]);
+foreach (['3.6', '4x', '-4', '999'] as $key) {
+    $r = call('create', $new + ['name' => 'oddkey', 'permissions' => [$key => '1']]);
+    check("permission key '$key' is refused on create", $r['code'] === 400 && column("SELECT COUNT(*) FROM roles WHERE name = 'oddkey'") === [0]);
+}
+$r = call('update_permissions', ['role_id' => 3, 'permissions' => ['3.6' => '1']]);
+check('and on update_permissions', $r['code'] === 400 && permissionsOf(3) === []);
+$denied[] = 'users.manage_roles';
+$r = call('create', $new + ['name' => 'sneaky', 'is_default' => 'true']);
+check('creating a default role needs the right to assign roles', $r['code'] === 403 && column('SELECT id FROM roles WHERE is_default = 1') === [3]);
+$r = call('update', ['id' => 4, 'display_name' => 'Manager', 'is_default' => 'true']);
+check('and so does moving the default', $r['code'] === 403 && column('SELECT id FROM roles WHERE is_default = 1') === [3]);
+$r = call('update', ['id' => 3, 'display_name' => 'Viewer', 'is_default' => 'true']);
+check('editing the text of the current default does not', $r['code'] === 200);
+$denied = ['not.held'];
 
 echo "-- roles-update --\n";
 $edit = ['id' => 4, 'display_name' => 'Manager', 'description' => 'new text'];
@@ -103,6 +118,10 @@ $r = call('assign', ['user_id' => 20, 'role_id' => 4, 'replace_role_id' => 3]);
 check('the user ends with the new role only', $r['code'] === 200 && column($rolesOf20) === [4]);
 $r = call('assign', ['user_id' => 20, 'role_id' => 1, 'replace_role_id' => 4]);
 check('the role ceiling still applies, and nothing changes', $r['code'] === 403 && column($rolesOf20) === [4]);
+foreach (['4.0', '04', ' 4'] as $same) {
+    $r = call('assign', ['user_id' => 20, 'role_id' => 4, 'replace_role_id' => $same]);
+    check("the same role written as '$same' does not leave the user with none", column($rolesOf20) === [4]);
+}
 $pdo->exec("CREATE TRIGGER no_delete BEFORE DELETE ON user_roles BEGIN SELECT RAISE(ABORT, 'simulated'); END");
 $r = call('assign', ['user_id' => 20, 'role_id' => 3, 'replace_role_id' => 4]);
 check('if the old role cannot be removed, the new one is not kept', $r['code'] === 500 && column($rolesOf20) === [4]);

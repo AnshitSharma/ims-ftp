@@ -464,7 +464,7 @@ class ACL {
                 $stmt = $this->pdo->prepare("INSERT INTO user_roles (user_id, role_id, assigned_by) VALUES (?, ?, ?)");
                 $stmt->execute([$userId, $newRoleId, $assignedBy]);
             }
-            if ((string)$oldRoleId !== (string)$newRoleId) {
+            if ((int)$oldRoleId !== (int)$newRoleId) {
                 $stmt = $this->pdo->prepare("DELETE FROM user_roles WHERE user_id = ? AND role_id = ?");
                 $stmt->execute([$userId, $oldRoleId]);
             }
