@@ -59,6 +59,10 @@ final class ReplaceComponentCommand extends BaseCommand
     private $newRowId;
     /** @var string|null */
     private $newSlotRef;
+    /** @var int|string|null the parent row buildReplacedTarget() validated, e.g. the card an SFP sits in */
+    private $newParentId;
+    /** @var string[] cards in the old riser, card row id => their slot in the new one, without its row id */
+    private $movedCards = [];
     /** @var bool the config is a sandbox/what-if build that must reserve no stock */
     private $isVirtual = false;
     /**
@@ -273,6 +277,7 @@ final class ReplaceComponentCommand extends BaseCommand
             // an explicit new parent above.
             $parentId = $withoutOld->find($this->oldRow['parent_id']) !== null ? $this->oldRow['parent_id'] : null;
         }
+        $this->newParentId = $parentId;
 
         $newRow = [
             'component_type' => $this->componentType,
@@ -302,7 +307,78 @@ final class ReplaceComponentCommand extends BaseCommand
             return $c;
         }, $replaced->components());
 
-        return new TargetState($reanchored);
+        if ($this->componentType === 'risercard') {
+            $reanchored = $this->moveCards($withoutOld, $reanchored);
+        }
+
+        // Naming the new part lets rules warn, not refuse, about other parts. Only faults the
+        // build already had earn that: one the swap causes (a card with fewer ports, a
+        // controller that cannot reach the drives) still refuses it.
+        $target = new TargetState($reanchored);
+        $added = array_diff_key(self::faults($target), self::faults($current));
+        return $added ? $target : new TargetState($reanchored, null, $this->newRowId);
+    }
+
+    /** What refuses a swap in this state, keyed so that two states can be compared. */
+    private static function faults(TargetState $state): array
+    {
+        $faults = [];
+        foreach ((new ValidationEngine())->evaluate($state, Trigger::REPLACE)->failures() as $r) {
+            if ($r->severity() === Severity::ERROR) {
+                $faults[$r->ruleId() . '|' . $r->message() . '|' . json_encode($r->details())] = true;
+            }
+        }
+        return $faults;
+    }
+
+    /**
+     * Cards seated in the riser being replaced go to the same slot of the new one. Slot names
+     * carry the riser's row id, so without this they would sit in a slot nothing provides.
+     *
+     * @param array[] $components the state's rows, old riser out and new one in
+     * @return array[] the same rows, with the cards re-seated
+     * @throws CommandFailed when the new riser has no such slot, or one too narrow for the card
+     */
+    private function moveCards(TargetState $withoutOld, array $components): array
+    {
+        $number = function ($slotRef) { return preg_match('/_pcie_(\d+)_/', (string)$slotRef, $m) ? (int)$m[1] : 0; };
+        $oldSlots = array_flip(array_filter(array_column($withoutOld->removedProvision(), 'slot_ref')));
+        $cards = [];
+        foreach ($components as $i => $c) {
+            if ($c['slot_ref'] !== null && isset($oldSlots[$c['slot_ref']])) {
+                $cards[$i] = $number($c['slot_ref']);
+                $components[$i]['slot_ref'] = null;
+            }
+        }
+        $this->movedCards = [];
+        if (!$cards) {
+            return $components;
+        }
+
+        $state = new TargetState($components);
+        $newSlots = [];
+        foreach ($state->byResource('pcie_slot') as $slot) {
+            if ($slot['owner_component_id'] === $this->newRowId) {
+                $newSlots[$number($slot['slot_ref'])] = $slot['slot_ref'];
+            }
+        }
+        foreach ($cards as $i => $position) {
+            $spec = self::cardSpec($components[$i]['component_type'], $components[$i]['spec_uuid']);
+            $width = is_array($spec) ? SlotPlanner::extractCardWidth($spec) : null;
+            $slotRef = $newSlots[$position] ?? null;
+            if ($slotRef === null
+                || ($width !== null && !SlotPlanner::plan($state, 'pcie_slot', $width, $slotRef)['ok'])) {
+                throw new CommandFailed(
+                    'riser_slot_mismatch',
+                    "The card in slot $position of this riser" . (is_array($spec) && !empty($spec['model']) ? " ({$spec['model']})" : '')
+                    . ' does not fit slot ' . $position . ' of the new riser. Remove the card first, then replace the riser.',
+                    409
+                );
+            }
+            $components[$i]['slot_ref'] = $slotRef;
+            $this->movedCards[$components[$i]['id']] = strstr($slotRef, '_pcie_');
+        }
+        return $components;
     }
 
     protected function apply(PDO $pdo, TargetState $target): void
@@ -328,7 +404,7 @@ final class ReplaceComponentCommand extends BaseCommand
             'inventory_id' => $newInventoryId,
             'spec_uuid' => $this->newComponentUuid,
             'serial_number' => $newSerial,
-            'parent_id' => null, // re-anchor pass below resolves real DB parent_ids after the new row exists
+            'parent_id' => is_int($this->newParentId) && $this->newParentId > 0 ? $this->newParentId : null,
             'slot_ref' => $this->newSlotRef,
         ], $this->actor);
         recordServerPart($pdo, $this->actor, 'Component removed', $this->configUuid, $this->oldRow,
@@ -344,6 +420,10 @@ final class ReplaceComponentCommand extends BaseCommand
         if (is_int($this->oldRow['id']) && $this->oldRow['id'] > 0) {
             $stmt = $pdo->prepare('UPDATE config_components SET parent_id = ? WHERE parent_id = ? AND removed_at IS NULL');
             $stmt->execute([$newRowId, $this->oldRow['id']]);
+        }
+        $stmt = $pdo->prepare('UPDATE config_components SET slot_ref = ? WHERE id = ? AND removed_at IS NULL');
+        foreach ($this->movedCards as $cardId => $slot) {
+            $stmt->execute(["riser_{$newRowId}{$slot}", $cardId]);
         }
 
         // Both sides are identified by inventory row ID -- the outgoing unit from its
@@ -533,25 +613,25 @@ final class ReplaceComponentCommand extends BaseCommand
         );
     }
 
-    private function planSlot(TargetState $withoutOld): ?string
+    private static function cardSpec(string $type, string $uuid)
     {
         $dataUtils = new DataExtractionUtilities();
-        switch ($this->componentType) {
+        switch ($type) {
             case 'nic':
-                $spec = $dataUtils->getNICByUUID($this->newComponentUuid);
-                break;
+                return $dataUtils->getNICByUUID($uuid);
             case 'hbacard':
-                $spec = $dataUtils->getHBACardByUUID($this->newComponentUuid);
-                break;
+                return $dataUtils->getHBACardByUUID($uuid);
             case 'pciecard':
-                $spec = $dataUtils->getPCIeCardByUUID($this->newComponentUuid);
-                break;
+                return $dataUtils->getPCIeCardByUUID($uuid);
             case 'risercard':
-                $spec = $dataUtils->getRiserCardByUUID($this->newComponentUuid);
-                break;
-            default:
-                return null;
+                return $dataUtils->getRiserCardByUUID($uuid);
         }
+        return null;
+    }
+
+    private function planSlot(TargetState $withoutOld): ?string
+    {
+        $spec = self::cardSpec($this->componentType, $this->newComponentUuid);
         if (!is_array($spec)) {
             return null;
         }

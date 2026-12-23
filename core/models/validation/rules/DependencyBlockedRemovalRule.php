@@ -109,6 +109,8 @@ final class DependencyBlockedRemovalRule implements RuleInterface
             }
         }
 
+        $children = count($dependents);
+
         // Mechanism 2: structural orphan (no provider type left at all).
         foreach (self::DEPENDS_ON as $dependentType => $providerTypes) {
             $rows = $dependentType === 'risercard' ? $this->riserRows($state) : $state->byType($dependentType);
@@ -163,7 +165,8 @@ final class DependencyBlockedRemovalRule implements RuleInterface
             }, $dependentsList));
             return new RuleResult($this->id(), $this->severity(), false,
                 "Removal blocked: component(s) still depend on the removed component: $summary",
-                ['dependents' => $dependentsList]);
+                // A cascade takes only parts attached to the removed one (an SFP in its card).
+                ['dependents' => $dependentsList, 'cascade_helps' => count($dependentsList) === $children]);
         }
 
         return new RuleResult($this->id(), $this->severity(), true, 'No dependents block this removal');

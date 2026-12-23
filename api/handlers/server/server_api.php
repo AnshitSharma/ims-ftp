@@ -1252,9 +1252,10 @@ function handleRemoveComponent($serverBuilder, $user) {
                     'error_type' => $shimmed['error_type'], 'details' => $shimmed['details'], 'recommendations' => $shimmed['recommendations'],
                 ];
                 if ($shimmed['error_type'] === 'dependency_blocked' && !$cascade) {
-                    // The dependents blocking this removal are listed in details;
-                    // same hint convention as the legacy NIC->SFP block above.
-                    $blockedData['hint'] = 'Retry with cascade=true to remove this component together with the listed dependents';
+                    // The dependents blocking this removal are listed in details.
+                    $blockedData['hint'] = in_array(true, array_column($shimmed['details'], 'cascade_helps'), true)
+                        ? 'Retry with cascade=true to remove this component together with the listed dependents'
+                        : 'Remove the listed parts first';
                 }
                 send_json_response(0, 1, $commandFailure->httpStatus, $shimmed['message'], $blockedData);
             }

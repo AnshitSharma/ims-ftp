@@ -26,6 +26,7 @@ const NEEDS_CATALOGUE = [
     'unit/compatibility/compatible_listing_engine_test.php',
     'unit/compatibility/cpu_identity_matcher_test.php',
     'unit/compatibility/storage_bay_placement_test.php',
+    'unit/replace_component_test.php',
     'unit/rules/cpu_generation_rule_test.php',
     'unit/rules/cpu_rules_test.php',
     'unit/rules/dependency_rule_test.php',

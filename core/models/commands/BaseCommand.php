@@ -365,6 +365,24 @@ abstract class BaseCommand
         return (int)$stmt->fetchColumn();
     }
 
+    /** The build may be changed, and is still the one the caller saw. A dry run asks the same. */
+    private function assertOpenAtRevision(array $lockedRow): void
+    {
+        if ($this->guardsMutation()) {
+            $guardVerdict = StateGuard::checkMutation($this->pdo, $lockedRow);
+            if ($guardVerdict !== null) {
+                throw new CommandFailed($guardVerdict['error_type'] ?? 'config_immutable', $guardVerdict['message'] ?? 'Mutation not allowed', 409);
+            }
+        }
+        if ($this->expectedRevision !== null && (int)($lockedRow['revision'] ?? 0) !== $this->expectedRevision) {
+            throw new CommandFailed(
+                'revision_mismatch',
+                "Expected revision {$this->expectedRevision}, current is " . (int)($lockedRow['revision'] ?? 0),
+                409
+            );
+        }
+    }
+
     final public function execute(): CommandResult
     {
         $ownTransaction = !$this->pdo->inTransaction();
@@ -377,21 +395,7 @@ abstract class BaseCommand
             if ($lockedRow === null) {
                 throw new CommandFailed('config_not_found', "Configuration {$this->configUuid} not found", 404);
             }
-
-            if ($this->guardsMutation()) {
-                $guardVerdict = StateGuard::checkMutation($this->pdo, $lockedRow);
-                if ($guardVerdict !== null) {
-                    throw new CommandFailed($guardVerdict['error_type'] ?? 'config_immutable', $guardVerdict['message'] ?? 'Mutation not allowed', 409);
-                }
-            }
-
-            if ($this->expectedRevision !== null && (int)($lockedRow['revision'] ?? 0) !== $this->expectedRevision) {
-                throw new CommandFailed(
-                    'revision_mismatch',
-                    "Expected revision {$this->expectedRevision}, current is " . (int)($lockedRow['revision'] ?? 0),
-                    409
-                );
-            }
+            $this->assertOpenAtRevision($lockedRow);
 
             $current = TargetStateBuilder::fromCurrent($this->pdo, $this->configUuid);
             $target = $this->buildTarget($current, $lockedRow);
@@ -462,12 +466,7 @@ abstract class BaseCommand
             if ($lockedRow === null) {
                 throw new CommandFailed('config_not_found', "Configuration {$this->configUuid} not found", 404);
             }
-            if ($this->guardsMutation()) {
-                $guardVerdict = StateGuard::checkMutation($this->pdo, $lockedRow);
-                if ($guardVerdict !== null) {
-                    throw new CommandFailed($guardVerdict['error_type'] ?? 'config_immutable', $guardVerdict['message'] ?? 'Mutation not allowed', 409);
-                }
-            }
+            $this->assertOpenAtRevision($lockedRow);
             $current = TargetStateBuilder::fromCurrent($this->pdo, $this->configUuid);
             $target = $this->buildTarget($current, $lockedRow);
             $verdict = (new ValidationEngine())->evaluate($target, $this->trigger());
