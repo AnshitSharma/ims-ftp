@@ -82,7 +82,8 @@ class RequestActionExecutor
             'required' => ['config_uuid', 'component_type', 'component_uuid'],
             // inventory_id (2026-12-18) names the exact installed unit coming
             // out; without it (or a serial) an ambiguous match is refused.
-            'optional' => ['serial_number', 'inventory_id', 'cascade'],
+            // condition is 'available' (default) or 'failed'; reason goes in the log.
+            'optional' => ['serial_number', 'inventory_id', 'cascade', 'condition', 'reason'],
         ],
         'server.component.replace' => [
             'label'    => 'Replace a component in a server',
@@ -99,7 +100,7 @@ class RequestActionExecutor
             // [M-11]: same argument, same reason it cannot be required.
             // serial_number, when given, also names the incoming unit.
             'optional' => ['old_serial_number', 'old_inventory_id', 'new_inventory_id',
-                           'serial_number', 'slot_position', 'notes'],
+                           'serial_number', 'slot_position', 'notes', 'condition', 'reason'],
         ],
         'server.config.create' => [
             'label'    => 'Create a new server configuration',
@@ -380,6 +381,7 @@ class RequestActionExecutor
             $old = is_scalar($old) && trim((string)$old) !== '' ? (string)$old : '(empty)';
             $add($label, $pending ? "$old → $new" : $new);
         };
+        $goesTo = isset($payload['condition']) ? ($payload['condition'] === 'failed' ? 'Failed' : 'Stock') : '';
 
         try {
             switch ($actionType) {
@@ -389,11 +391,13 @@ class RequestActionExecutor
                     break;
                 case 'server.component.remove':
                     $unit('Coming out', $type, $payload['inventory_id'] ?? null, $payload['serial_number'] ?? null);
+                    $add('Goes to', $goesTo);
                     break;
                 case 'server.component.replace':
                     $old = ActionComponentSpec::describe($type, (string)($payload['old_component_uuid'] ?? ''));
                     $add('Model coming out', $old['name'] ?? '');
                     $unit('Coming out', $type, $payload['old_inventory_id'] ?? null, $payload['old_serial_number'] ?? null);
+                    $add('Goes to', $goesTo);
                     $unit('Going in', $type, $payload['new_inventory_id'] ?? null, $payload['serial_number'] ?? null);
                     $add('Slot', $payload['slot_position'] ?? '');
                     break;
@@ -1177,6 +1181,10 @@ class RequestActionExecutor
             $errors[] = 'inventory_id must be numeric';
         }
 
+        if (isset($payload['condition']) && !in_array($payload['condition'], ['available', 'failed'], true)) {
+            $errors[] = "condition must be 'available' or 'failed'";
+        }
+
         $unitIdKeys = [
             'server.component.add'     => ['inventory_id'],
             'server.component.remove'  => ['inventory_id'],
@@ -1252,7 +1260,9 @@ class RequestActionExecutor
                     $actor,
                     null,
                     $this->optionalInt($payload, 'inventory_id'),
-                    true
+                    true,
+                    ($payload['condition'] ?? '') === 'failed',
+                    (string)($payload['reason'] ?? '')
                 );
 
             case 'server.component.replace':
@@ -1263,7 +1273,10 @@ class RequestActionExecutor
                     $payload['old_component_uuid'],
                     $this->optionalString($payload, 'old_serial_number'),
                     $payload['new_component_uuid'],
-                    $this->addOptions($payload),
+                    $this->addOptions($payload) + [
+                        'old_failed' => ($payload['condition'] ?? '') === 'failed',
+                        'old_reason' => (string)($payload['reason'] ?? ''),
+                    ],
                     $actor,
                     null,
                     $this->optionalInt($payload, 'old_inventory_id'),

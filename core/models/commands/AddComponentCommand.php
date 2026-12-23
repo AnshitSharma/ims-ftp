@@ -23,7 +23,7 @@ require_once __DIR__ . '/../location/LocationResolver.php';
  *
  * OPTIONS vocabulary (per the pack's skim map of ServerBuilder 440-930):
  * serial_number, inventory_id, slot_position, parent_nic_uuid, parent_nic_id, port_index,
- * override_used, notes. inventory_id (2026-12-18) names the exact stock unit
+ * notes. inventory_id (2026-12-18) names the exact stock unit
  * and wins over serial_number.
  *
  * buildTarget() plans the slot (SlotPlanner) and resolves sfp->nic parent_id
@@ -172,8 +172,8 @@ final class AddComponentCommand extends BaseCommand
             throw new CommandFailed('inventory_component_not_found', "Component {$this->componentUuid} not found in inventory", 404);
         }
         // Finding A (verify record 2026-07-12): legacy's post-lock availability
-        // gate + override protocol, ported into BaseCommand.
-        $this->assertInventoryAvailability($this->resolvedInventoryRow['data'], $lockedRow, $this->options);
+        // gate, ported into BaseCommand.
+        $this->assertInventoryAvailability($this->resolvedInventoryRow['data'], $lockedRow);
         $this->assertNotAlreadyPlaced();
         // Both rows are already locked here, which is the whole point. [F-07]
         $this->assertUnitAtServerLocation(

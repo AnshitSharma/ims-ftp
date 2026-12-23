@@ -767,6 +767,11 @@ function normalizeComponentBlankFields(array &$safeData) {
     }
 }
 
+/** Today's date where the hardware is; the server clock may run on UTC, which is a day behind until 05:30. */
+function todayInIndia() {
+    return (new DateTime('now', new DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+}
+
 /**
  * Validate a client-supplied Status and derive status_v2 from it, in the one
  * statement that writes the row. [H-03 / F-10]
@@ -814,6 +819,15 @@ function applyComponentStatusPair(array &$safeData, array $allowedCols, ?array $
             throw new InvalidArgumentException("Status must be 0 (Failed) or 1 (Available).");
         }
         $safeData[$statusCol] = $given;
+
+        // Status and failure date move together: a unit that becomes failed gets today
+        // unless a date came with it, and one that is not failed has none.
+        $failCol = $allowedCols['faildate'] ?? null;
+        if ($failCol !== null && $given === 1) {
+            $safeData[$failCol] = null;
+        } elseif ($failCol !== null && $given === 0 && empty($safeData[$failCol]) && empty($existing[$failCol])) {
+            $safeData[$failCol] = todayInIndia();
+        }
     }
 
     if ($given !== null) {
@@ -1231,6 +1245,16 @@ function updateComponent($pdo, $type, $id, $data, $userId) {
                         $pdo->commit();
                     }
                     return true;
+                }
+            }
+
+            if ($type !== 'networkdevice' && trim((string)($existing['ServerUUID'] ?? '')) !== '') {
+                foreach (['Location', 'location_uuid', 'RackPosition'] as $col) {
+                    if (array_key_exists($col, $safeData)
+                        && trim((string)$safeData[$col]) !== trim((string)($existing[$col] ?? ''))) {
+                        throw new InvalidArgumentException("This unit is installed in a server, so its site and rack "
+                            . "position follow the server. Move the server, or remove the unit first.");
+                    }
                 }
             }
 

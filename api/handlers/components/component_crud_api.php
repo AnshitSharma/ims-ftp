@@ -699,11 +699,6 @@ function handleComponentOperations($module, $operation, $user) {
             if (empty($updates)) {
                 send_json_response(0, 1, 400, "Choose at least one field to update");
             }
-            // Failed gets today's failure date; Available clears it. Dropped by
-            // the column whitelist on tables that have no FailDate.
-            if (isset($updates['Status'])) {
-                $updates['FailDate'] = $updates['Status'] === '0' ? date('Y-m-d') : '';
-            }
 
             $results = [];
             $succeeded = 0;

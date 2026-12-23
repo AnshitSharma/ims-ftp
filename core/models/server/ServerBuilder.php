@@ -3329,6 +3329,12 @@ class ServerBuilder {
         return $result;
     }
     
+    /** What the log says about the condition a part came out in; '' for a normal return to stock. */
+    public static function releaseNote(bool $failed, string $why): string {
+        $why = trim($why);
+        return $failed ? 'Marked as failed' . ($why !== '' ? ": $why" : '') : $why;
+    }
+
     /**
      * Update component status, ServerUUID, location, rack position, and installation date
      * CRITICAL: Now requires $serialNumber to update only the specific physical component
@@ -3433,9 +3439,13 @@ class ServerBuilder {
             if ($newStatus == 2 && $serverUuid !== null) {
                 // Component is being assigned to a server - set installation date to current timestamp
                 $updateFields[] = "InstallationDate = CURDATE()";
-            } elseif ($newStatus == 1 && $serverUuid === null) {
+            } elseif ($serverUuid === null) {
                 // Component is being released from server - clear installation date
                 $updateFields[] = "InstallationDate = NULL";
+                if ((int)$newStatus === 0 && isset(getInventoryTableColumns($this->pdo, $table)['faildate'])) {
+                    $updateFields[] = "FailDate = ?";
+                    $updateValues[] = todayInIndia();
+                }
             }
 
             // Handle location and rack position updates
@@ -3447,7 +3457,7 @@ class ServerBuilder {
                 $updateFields[] = "RackPosition = ?";
                 $updateValues[] = $serverRackPosition; // This can be null if server has no rack position
 
-            } elseif ($newStatus == 1 && $serverUuid === null) {
+            } elseif ($serverUuid === null) {
                 // Component is being released from server - clear rack position but keep location
                 $updateFields[] = "RackPosition = NULL";
                 // We don't clear location as component still exists in physical location

@@ -194,30 +194,20 @@ abstract class BaseCommand
 
     /**
      * Post-lock availability gate over a just-locked inventory row — the port
-     * of legacy ServerBuilder::checkComponentAvailability() (was ~5301-5352)
-     * plus its call-site override protocol (ServerBuilder.php:745), closing
+     * of legacy ServerBuilder::checkComponentAvailability() (was ~5301-5352), closing
      * the 2026-07-12 verify record's Finding A: without this, enforce-mode
      * add/replace could claim a failed or in-use physical unit (the
      * `ORDER BY Status ASC` pick sorts failed=0 FIRST and nothing else tests
      * Status — system.inventory_state only triggers on VALIDATE/FINALIZE).
      *
-     * Mirrors legacy EXACTLY, including its two lenient edges:
-     *   - options['override_used'] bypasses the whole gate (legacy's 745 gate
-     *     tests only override_used, never can_override — so an override even
-     *     claims a failed unit, as legacy always allowed);
-     *   - a virtual config bypasses availability checks entirely
-     *     (checkComponentAvailability()'s own is_virtual early-return,
-     *     resolved here from the already-locked config row instead of a
-     *     second query).
+     * A virtual config bypasses it, because it claims no unit. Nothing else does: the old
+     * override option could install a failed unit and was removed 2026-12-24.
      * Status semantics: 0=failed blocks; 1=available passes; 2=in_use passes
-     * only when already assigned to THIS config, else blocks (overridable);
+     * only when already assigned to THIS config, else blocks;
      * unknown statuses block.
      */
-    protected function assertInventoryAvailability(array $inventoryData, array $lockedRow, array $options): void
+    protected function assertInventoryAvailability(array $inventoryData, array $lockedRow): void
     {
-        if (!empty($options['override_used'])) {
-            return;
-        }
         if (!empty($lockedRow['is_virtual'])) {
             return;
         }

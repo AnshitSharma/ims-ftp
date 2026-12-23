@@ -76,8 +76,12 @@ final class RemoveComponentCommand extends BaseCommand
      * leaves inventory saying a unit is on the shelf while it is in the server.
      */
     private $refuseAmbiguous;
+    /** @var bool the named unit goes to Failed instead of back to stock; cascaded parts always go back to stock */
+    private $failed;
+    /** @var string why it was removed, for the log */
+    private $why;
 
-    public function __construct(PDO $pdo, string $configUuid, string $componentType, string $componentUuid, ?string $serialNumber = null, bool $cascade = false, $actor = 0, ?int $expectedRevision = null, ?int $inventoryId = null, bool $refuseAmbiguous = false)
+    public function __construct(PDO $pdo, string $configUuid, string $componentType, string $componentUuid, ?string $serialNumber = null, bool $cascade = false, $actor = 0, ?int $expectedRevision = null, ?int $inventoryId = null, bool $refuseAmbiguous = false, bool $failed = false, string $why = '')
     {
         parent::__construct($pdo, $configUuid, $actor, $expectedRevision);
         $this->componentType = $componentType;
@@ -86,6 +90,8 @@ final class RemoveComponentCommand extends BaseCommand
         $this->cascade = $cascade;
         $this->inventoryId = $inventoryId;
         $this->refuseAmbiguous = $refuseAmbiguous;
+        $this->failed = $failed;
+        $this->why = $why;
     }
 
     protected function trigger(): string
@@ -221,7 +227,7 @@ final class RemoveComponentCommand extends BaseCommand
         $rowsToRemove = array_merge([$this->targetRow], $this->cascadeRows);
         foreach ($rowsToRemove as $i => $row) {
             recordServerPart($pdo, $this->actor, 'Component removed', $this->configUuid, $row,
-                $i > 0 ? 'Removed with the part it was attached to' : '');
+                $i > 0 ? 'Removed with the part it was attached to' : ServerBuilder::releaseNote($this->failed, $this->why));
 
             if (is_int($row['id']) && $row['id'] > 0) {
                 // only rows-path rows (positive real ids) have a config_components
@@ -298,7 +304,7 @@ final class RemoveComponentCommand extends BaseCommand
 
                 if ($releasable) {
                     $released = $sb->updateComponentStatusAndServerUuid(
-                        $row['component_type'], $row['spec_uuid'], 1, null, 'Removed via command layer (U-C.3)', null, null, $serial, $unitId, $this->configUuid
+                        $row['component_type'], $row['spec_uuid'], $this->failed && $i === 0 ? 0 : 1, null, 'Removed via command layer (U-C.3)', null, null, $serial, $unitId, $this->configUuid
                     );
                     if (!$released) {
                         throw new CommandFailed(

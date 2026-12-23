@@ -90,6 +90,7 @@ foreach (VALID_COMPONENT_TYPES as $type) {
         $GLOBALS['_schema_column_cache']["{$type}inventory.$column"] = true;
     }
 }
+$pdo->exec('ALTER TABLE raminventory ADD FailDate TEXT'); // set up like the four tables that have it
 $LOG = 'CREATE TABLE inventory_log (id INTEGER PRIMARY KEY, user_id INT, component_type TEXT, component_id INT, action TEXT,
     old_data TEXT, new_data TEXT, notes TEXT, ip_address TEXT, user_agent TEXT, created_at TEXT)';
 $pdo->exec($LOG);
@@ -264,6 +265,38 @@ $builder->clearConfigurationComponents('conf-3', 9);
 $pdo->commit();
 $log = fresh();
 check('clearing a server records its parts too', count($log) === 1 && $log[0]['component_id'] == 33 && strpos($log[0]['notes'], 'BDC-STO-000005') !== false);
+
+echo "-- status, failure date and site (IMS-INV-016, 017, 018, 023) --\n";
+server('conf-4', 36);
+$today = todayInIndia();
+$pdo->exec("INSERT INTO raminventory (ID, UUID, AssetTag, Status, Location, location_uuid) VALUES (1, 'dimm', 'BDC-RAM-000001', 1, 'Noida', 'noida')");
+$ram = function () { return rows('SELECT Status s, status_v2 v, FailDate f, ServerUUID u FROM raminventory WHERE ID = 1')[0]; };
+updateComponent($pdo, 'ram', 1, ['Status' => '0'], 8);
+check('a unit marked failed gets the date', $ram()['f'] === $today);
+updateComponent($pdo, 'ram', 1, ['Status' => '0', 'FailDate' => '2026-01-02'], 8);
+check('a date that was given is kept', $ram()['f'] === '2026-01-02');
+updateComponent($pdo, 'ram', 1, ['Status' => '1'], 8);
+check('a unit that works again has none', $ram()['f'] === null);
+
+$claim = function () { $GLOBALS['pdo']->exec("UPDATE raminventory SET Status = 2, ServerUUID = 'conf-4' WHERE ID = 1"); };
+$claim();
+$e = threw(function () use ($pdo) { updateComponent($pdo, 'ram', 1, ['location_uuid' => 'jaipur', 'Location' => 'Jaipur'], 8); });
+check('the site of an installed unit cannot be edited', $e instanceof InvalidArgumentException && strpos($e->getMessage(), 'follow the server') !== false);
+check('its other fields can', threw(function () use ($pdo) { updateComponent($pdo, 'ram', 1, ['Location' => 'Noida', 'Notes' => 'n'], 8); }) === null);
+fresh();
+
+$row = ['id' => 0, 'component_type' => 'ram', 'spec_uuid' => 'dimm', 'inventory_table' => 'raminventory', 'inventory_id' => 1, 'serial_number' => null, 'slot_ref' => null];
+apply(new RemoveComponentCommand($pdo, 'conf-4', 'ram', 'dimm', null, false, 9, null, 1, false, true, 'ECC errors'), ['targetRow' => $row]);
+$log = fresh();
+check('a part removed as failed is failed, with the date', $ram() == ['s' => 0, 'v' => 'failed', 'f' => $today, 'u' => null]);
+check('and the log says why', count($log) === 1 && strpos($log[0]['notes'], 'Marked as failed: ECC errors') !== false);
+
+$gate = new ReflectionMethod('AddComponentCommand', 'assertInventoryAvailability');
+$gate->setAccessible(true);
+$command = new AddComponentCommand($pdo, 'conf-4', 'ram', 'dimm', ['override_used' => true], 7);
+check('a failed unit cannot be installed, override or not', threw(function () use ($gate, $command) {
+    $gate->invoke($command, ['Status' => 0], ['is_virtual' => 0], ['override_used' => true]);
+}) instanceof CommandFailed);
 
 echo "-- enclosure --\n";
 $pdo->exec("INSERT INTO rack_enclosures (enclosure_uuid, rack_uuid, name, start_u, u_height, slot_count) VALUES ('enc', 'rack', 'Box', 10, 2, 4)");

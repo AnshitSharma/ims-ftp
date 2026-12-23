@@ -203,9 +203,9 @@ final class ReplaceComponentCommand extends BaseCommand
             throw new CommandFailed('inventory_component_not_found', "Replacement component {$this->newComponentUuid} not found in inventory", 404);
         }
         // Finding A (verify record 2026-07-12): legacy's post-lock availability
-        // gate + override protocol, ported into BaseCommand. The U-A.2
+        // gate, ported into BaseCommand. The U-A.2
         // quantity>1 add loop inherits this via AddComponentCommand.
-        $this->assertInventoryAvailability($this->newInventoryRow['data'], $lockedRow, $this->options);
+        $this->assertInventoryAvailability($this->newInventoryRow['data'], $lockedRow);
         $this->assertIncomingNotAlreadyPlaced();
         // The part going IN has to be here. The one coming out is leaving, and is
         // physically in this server whatever its row says. [F-07]
@@ -331,7 +331,8 @@ final class ReplaceComponentCommand extends BaseCommand
             'parent_id' => null, // re-anchor pass below resolves real DB parent_ids after the new row exists
             'slot_ref' => $this->newSlotRef,
         ], $this->actor);
-        recordServerPart($pdo, $this->actor, 'Component removed', $this->configUuid, $this->oldRow, 'Replaced');
+        recordServerPart($pdo, $this->actor, 'Component removed', $this->configUuid, $this->oldRow,
+            rtrim('Replaced. ' . ServerBuilder::releaseNote(!empty($this->options['old_failed']), (string)($this->options['old_reason'] ?? '')), '. '));
         recordServerPart($pdo, $this->actor, 'Component added', $this->configUuid, [
             'component_type' => $this->componentType, 'spec_uuid' => $this->newComponentUuid,
             'inventory_table' => $this->newInventoryRow['table'] ?? null, 'inventory_id' => $newInventoryId,
@@ -371,7 +372,7 @@ final class ReplaceComponentCommand extends BaseCommand
             // to claim the incoming unit leaves it advertised as available while
             // this config already holds it. Either half failing means the setter
             // could not tell which unit it meant; the whole swap rolls back.
-            $released = $sb->updateComponentStatusAndServerUuid($this->componentType, $this->oldComponentUuid, 1, null, 'Replaced via command layer (U-C.4)', null, null, $oldSerial, $oldUnitId, $this->configUuid);
+            $released = $sb->updateComponentStatusAndServerUuid($this->componentType, $this->oldComponentUuid, !empty($this->options['old_failed']) ? 0 : 1, null, 'Replaced via command layer (U-C.4)', null, null, $oldSerial, $oldUnitId, $this->configUuid);
             if (!$released) {
                 throw new CommandFailed(
                     'unit_release_failed',

@@ -768,7 +768,6 @@ function handleAddComponent($serverBuilder, $user) {
         $quantity = (int)($_POST['quantity'] ?? 1);
         $slotPosition = $_POST['slot_position'] ?? null;
         $notes = $_POST['notes'] ?? '';
-        $override = filter_var($_POST['override'] ?? false, FILTER_VALIDATE_BOOLEAN);
         // U-A.2: reject quantity < 1 outright (closes E-3's zero/negative case
         // for every mode); quantity > 1 is still accepted during this window
         // (see the enforce-mode command-dispatch loop below) -- U-D.3 is what
@@ -931,8 +930,7 @@ function handleAddComponent($serverBuilder, $user) {
             'inventory_id' => $inventoryId, // the exact stock unit; wins over the serial
             'serial_number' => $serialNumber, // CRITICAL: Pass serial_number to identify specific physical component
             'slot_position' => $slotPosition,
-            'notes' => $notes,
-            'override_used' => $override
+            'notes' => $notes
         ];
 
         // Add SFP-specific parameters
@@ -1010,7 +1008,6 @@ function handleAddComponent($serverBuilder, $user) {
                     'type' => $componentType,
                     'uuid' => $componentUuid,
                     'quantity' => $quantity,
-                    'status_override_used' => $override,
                     'server_uuid_updated' => $configUuid,
                     'slot_position' => $result['slot_position'] ?? $slotPosition ?? 'Not assigned',
                     'unit' => $quantity > 1 ? null : $addCommand->boundUnit()
@@ -1236,7 +1233,13 @@ function handleRemoveComponent($serverBuilder, $user) {
         $inventoryId = (isset($_POST['inventory_id']) && ctype_digit((string)$_POST['inventory_id']))
             ? (int)$_POST['inventory_id']
             : null;
-        $removeCommand = new RemoveComponentCommand($pdo, $configUuid, $componentType, $componentUuid, $_POST['serial_number'] ?? null, $cascade, (int)$user['id'], $expectedRevision, $inventoryId);
+        // Optional: the condition the part came out in. Default: back to stock.
+        $condition = trim((string)($_POST['condition'] ?? '')) ?: 'available';
+        if (!in_array($condition, ['available', 'failed'], true)) {
+            send_json_response(0, 1, 400, "condition must be 'available' or 'failed'");
+        }
+        $removeCommand = new RemoveComponentCommand($pdo, $configUuid, $componentType, $componentUuid, $_POST['serial_number'] ?? null, $cascade, (int)$user['id'], $expectedRevision, $inventoryId,
+            false, $condition === 'failed', mb_substr(trim((string)($_POST['reason'] ?? '')), 0, 255));
         try {
             $commandResult = $removeCommand->execute();
             $result = ['success' => true, 'revision' => $commandResult->revision];
@@ -1273,6 +1276,7 @@ function handleRemoveComponent($serverBuilder, $user) {
                     'type' => $componentType,
                     'uuid' => $componentUuid,
                     'unit' => $removeCommand->removedUnit(),
+                    'condition' => $condition,
                     'server_uuid_cleared' => true
                 ]
             ];
