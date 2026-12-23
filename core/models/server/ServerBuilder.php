@@ -1771,6 +1771,8 @@ class ServerBuilder {
                     'error' => $pcieAvailability['error'] ?? null,
                     'total_slots' => $pcieAvailability['total_slots'] ?? [],
                     'used_slots' => $pcieAvailability['used_slots'] ?? [],
+                    // used_slots names the model; this names the unit.
+                    'used_units' => array_intersect_key($pcieAvailability['units'] ?? [], $pcieAvailability['used_slots'] ?? []),
                     'available_slots' => $pcieAvailability['available_slots'] ?? [],
                     'total_count' => 0,
                     'used_count' => 0,
@@ -1784,6 +1786,7 @@ class ServerBuilder {
                     'error' => !empty($riserAvailability['no_slots']) ? null : ($riserAvailability['error'] ?? null),
                     'total_slots' => $riserAvailability['total_slots'] ?? [],
                     'used_slots' => $riserAvailability['used_slots'] ?? [],
+                    'used_units' => array_intersect_key($pcieAvailability['units'] ?? [], $riserAvailability['used_slots'] ?? []),
                     'available_slots' => $riserAvailability['available_slots'] ?? [],
                     'total_count' => 0,
                     'used_count' => 0,
@@ -1863,7 +1866,8 @@ class ServerBuilder {
      * empty, as the tracker did; an occupied one stays, so its card is still shown.
      *
      * @return array success, total_slots / available_slots {width => [slot_ref]},
-     *               used_slots {slot_ref => occupant spec UUID}; on failure success
+     *               used_slots {slot_ref => occupant spec UUID}, units {slot_ref =>
+     *               occupant config_components id, riser bays too}; on failure success
      *               false with an error, which BuildAffordances treats as fail-open.
      */
     private function getPcieSlotLedger($configUuid) {
@@ -1879,10 +1883,12 @@ class ServerBuilder {
             }
 
             $occupantOf = [];
+            $unitOf = [];
             foreach ($state->components() as $component) {
                 $slotRef = $component['slot_ref'];
                 if ($slotRef !== null && !isset($occupantOf[$slotRef])) {
                     $occupantOf[$slotRef] = $component['spec_uuid'];
+                    $unitOf[$slotRef] = $component['id'];
                 }
             }
 
@@ -1913,7 +1919,8 @@ class ServerBuilder {
                 'success' => true,
                 'total_slots' => $total,
                 'used_slots' => $used,
-                'available_slots' => $available
+                'available_slots' => $available,
+                'units' => $unitOf
             ];
         } catch (\Throwable $e) {
             error_log("ServerBuilder::getPcieSlotLedger error for config $configUuid: " . $e->getMessage());
@@ -1956,6 +1963,7 @@ class ServerBuilder {
                 }
                 $connections[] = [
                     'storage_uuid' => $storage['uuid'],
+                    'config_component_id' => $storage['config_component_id'] ?? null,
                     'storage_name' => $storage['component_name'] ?? 'Unknown',
                     'serial_number' => $storage['serial_number'] ?? 'Unknown',
                     'connection_type' => $conn['type'] ?? 'not_connected',
@@ -2047,6 +2055,7 @@ class ServerBuilder {
 
                 $nicEntry = [
                     'uuid'          => $nicUuid,
+                    'config_component_id' => $entry['config_component_id'] ?? null,
                     'source_type'   => $isOnboard ? 'onboard' : 'component',
                     'status'        => 'in_use',
                     'replaceable'   => true,
@@ -2346,6 +2355,11 @@ class ServerBuilder {
 
                 $simplifiedComponent = [
                     'uuid' => $uuid,
+                    // Which unit this is. uuid is the model, and a serial may be missing.
+                    'config_component_id' => $component['config_component_id'] ?? null,
+                    // What server-remove-component takes. A platform part has none: its number
+                    // belongs to serverplatforminventory and could match another unit here.
+                    'inventory_id' => empty($component['platform_owned']) ? ($component['inventory_id'] ?? null) : null,
                     'serial_number' => $serialNumber,
                     'component_name' => $this->getComponentNameFromSpec($type, $uuid),
                     'quantity' => $component['quantity'],
@@ -3281,8 +3295,11 @@ class ServerBuilder {
      * Update component status, ServerUUID, location, rack position, and installation date
      * CRITICAL: Now requires $serialNumber to update only the specific physical component
      * U-C.2/U-C.3/U-C.5: exposed as a library call for the command layer.
+     *
+     * $heldBy names the configuration a unit is being released FROM: a unit another
+     * configuration holds is then left alone and the call returns false.
      */
-    public function updateComponentStatusAndServerUuid($componentType, $componentUuid, $newStatus, $serverUuid, $reason = '', $serverLocation = null, $serverRackPosition = null, $serialNumber = null, $inventoryId = null) {
+    public function updateComponentStatusAndServerUuid($componentType, $componentUuid, $newStatus, $serverUuid, $reason = '', $serverLocation = null, $serverRackPosition = null, $serialNumber = null, $inventoryId = null, $heldBy = null) {
         if (!isset($this->componentTables[$componentType])) {
             error_log("Cannot update status - invalid component type: $componentType");
             return false;
@@ -3306,8 +3323,9 @@ class ServerBuilder {
             //   3. UUID alone -- the MODEL, matching every physical unit of it. Never
             //      precise; guarded below.
             if ($inventoryId !== null) {
-                $whereClause = "WHERE ID = ?";
-                $whereParams = [(int)$inventoryId];
+                // The model too: an ID taken from another table's row matches nothing here.
+                $whereClause = "WHERE ID = ? AND UUID = ?";
+                $whereParams = [(int)$inventoryId, $componentUuid];
             } else {
                 $whereClause = "WHERE UUID = ?";
                 $whereParams = [$componentUuid];
@@ -3341,6 +3359,11 @@ class ServerBuilder {
                         return false;
                     }
                 }
+            }
+
+            if ($heldBy !== null) {
+                $whereClause .= " AND (ServerUUID IS NULL OR ServerUUID = '' OR ServerUUID = ?)";
+                $whereParams[] = $heldBy;
             }
 
             // Get current status first for logging

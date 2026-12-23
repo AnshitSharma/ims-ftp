@@ -266,7 +266,7 @@ final class RemoveComponentCommand extends BaseCommand
 
                 if ($releasable) {
                     $released = $sb->updateComponentStatusAndServerUuid(
-                        $row['component_type'], $row['spec_uuid'], 1, null, 'Removed via command layer (U-C.3)', null, null, $serial, $unitId
+                        $row['component_type'], $row['spec_uuid'], 1, null, 'Removed via command layer (U-C.3)', null, null, $serial, $unitId, $this->configUuid
                     );
                     if (!$released) {
                         throw new CommandFailed(

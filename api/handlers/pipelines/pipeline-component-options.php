@@ -158,6 +158,9 @@ try {
                 // know which one is meant.
                 'quantity'       => isset($c['quantity']) ? (int)$c['quantity'] : 1,
                 'is_onboard'     => $isOnboard,
+                // Part of the compute platform box: shown, but neither a remove nor a
+                // replace can take it out on its own.
+                'is_platform_part' => !empty($c['platform_owned']),
             ];
         }
 

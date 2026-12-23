@@ -117,6 +117,7 @@ final class ReplaceComponentCommand extends BaseCommand
         }
 
         $this->oldRow = null;
+        $platformOwned = false;
         $matches = 0;
         foreach ($candidates as $row) {
             // The model is checked in BOTH modes. An inventory_id paired with the
@@ -132,6 +133,13 @@ final class ReplaceComponentCommand extends BaseCommand
             } elseif ($this->oldSerialNumber !== null && $row['serial_number'] !== $this->oldSerialNumber) {
                 continue;
             }
+            // Part of the compute platform box, not a unit of its own. Its inventory_id is a
+            // serverplatforminventory ID; released as this type's it would free whatever
+            // unrelated unit has the same number. RemoveComponentCommand skips it as well.
+            if (($row['inventory_table'] ?? null) === 'serverplatforminventory') {
+                $platformOwned = true;
+                continue;
+            }
             $matches++;
             if ($this->oldRow === null) {
                 $this->oldRow = $row;
@@ -145,6 +153,14 @@ final class ReplaceComponentCommand extends BaseCommand
                 'ambiguous_unit',
                 "This server has $matches installed {$this->componentType} units of this model and the request "
                 . "does not say which one to take out. Pick the exact unit; a request already raised without one has to be rejected and raised again.",
+                409
+            );
+        }
+        if ($this->oldRow === null && $platformOwned) {
+            throw new CommandFailed(
+                'platform_owned',
+                "This {$this->componentType} is part of the server's compute platform and cannot be replaced on its own. "
+                . 'Change the compute platform instead.',
                 409
             );
         }
@@ -333,7 +349,7 @@ final class ReplaceComponentCommand extends BaseCommand
             // to claim the incoming unit leaves it advertised as available while
             // this config already holds it. Either half failing means the setter
             // could not tell which unit it meant; the whole swap rolls back.
-            $released = $sb->updateComponentStatusAndServerUuid($this->componentType, $this->oldComponentUuid, 1, null, 'Replaced via command layer (U-C.4)', null, null, $oldSerial, $oldUnitId);
+            $released = $sb->updateComponentStatusAndServerUuid($this->componentType, $this->oldComponentUuid, 1, null, 'Replaced via command layer (U-C.4)', null, null, $oldSerial, $oldUnitId, $this->configUuid);
             if (!$released) {
                 throw new CommandFailed(
                     'unit_release_failed',

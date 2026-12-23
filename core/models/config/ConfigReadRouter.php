@@ -219,6 +219,9 @@ final class ConfigReadRouter
             if ($row['inventory_id'] !== null) {
                 $component['inventory_id'] = (int)$row['inventory_id'];
             }
+            // The compute platform box backs this row, so inventory_id is a
+            // serverplatforminventory ID and not one of {type}inventory.
+            $component['platform_owned'] = ($row['inventory_table'] ?? null) === 'serverplatforminventory';
 
             if ($type === 'sfp') {
                 $parentId = $row['parent_id'] === null ? null : (int)$row['parent_id'];
