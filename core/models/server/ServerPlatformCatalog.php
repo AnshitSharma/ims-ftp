@@ -28,6 +28,7 @@
 
 require_once __DIR__ . '/../components/ComponentSpecPaths.php';
 require_once __DIR__ . '/../components/ComponentDataService.php';
+require_once __DIR__ . '/../../helpers/SchemaHelper.php';
 
 class ServerPlatformCatalog
 {
@@ -40,6 +41,108 @@ class ServerPlatformCatalog
     public function __construct($pdo = null)
     {
         $this->pdo = $pdo;
+    }
+
+    /**
+     * The box to install in this server, locked. Call inside the transaction, with the
+     * server's row already locked.
+     *
+     * The named box, else the one with the server's own serial, else the only one that
+     * fits. Several that fit are a question for the person at the shelf, not for the
+     * lowest ID. A box and its server are one machine: same site, same serial.
+     *
+     * @param array    $server      the server_configurations row
+     * @param int|null $inventoryId the box the caller named
+     * @return array ['unit' => row] or ['error' => string, 'data' => array]
+     */
+    public function claimUnit(array $server, $versionUuid, $inventoryId = null)
+    {
+        $no = function ($message, array $data = []) use ($versionUuid) {
+            return ['error' => $message, 'data' => $data + ['version_uuid' => $versionUuid]];
+        };
+        $stmt = $this->pdo->prepare(
+            'SELECT * FROM serverplatforminventory WHERE UUID = ? AND Status = 1 ORDER BY ID FOR UPDATE'
+        );
+        $stmt->execute([$versionUuid]);
+        $units = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        if (!$units) {
+            return $no('No available unit of this platform version remains in stock');
+        }
+
+        $serverSerial = trim((string)($server['serial_number'] ?? ''));
+        $sameSerial = function ($unit) use ($serverSerial) {
+            return $serverSerial !== '' && strcasecmp(trim((string)$unit['SerialNumber']), $serverSerial) === 0;
+        };
+        $label = function ($unit) {
+            return trim(($unit['AssetTag'] ?? '') . ($unit['SerialNumber'] ? ' (SN ' . $unit['SerialNumber'] . ')' : '')) ?: "#{$unit['ID']}";
+        };
+
+        if ($inventoryId !== null) {
+            $units = array_values(array_filter($units, function ($unit) use ($inventoryId) {
+                return (int)$unit['ID'] === (int)$inventoryId;
+            }));
+            if (!$units) {
+                return $no('The chosen platform unit is not available any more. Choose another one.');
+            }
+        } elseif ($own = array_values(array_filter($units, $sameSerial))) {
+            $units = $own;
+        }
+
+        if (SchemaHelper::hasColumn($this->pdo, 'serverplatforminventory', 'location_uuid')
+            && SchemaHelper::hasColumn($this->pdo, 'server_configurations', 'location_uuid')) {
+            $site = trim((string)($server['location_uuid'] ?? ''));
+            if ($site === '') {
+                return $no('This server has no site recorded, so there is no way to tell which unit is where the server is. '
+                    . "Set the server's location first.");
+            }
+            $here = array_values(array_filter($units, function ($unit) use ($site) {
+                return trim((string)$unit['location_uuid']) === $site;
+            }));
+            if (!$here) {
+                $sites = array_unique(array_map(function ($unit) {
+                    return trim((string)$unit['Location']) ?: 'an unrecorded site';
+                }, $units));
+                return $no((count($units) === 1 ? 'Platform unit ' . $label($units[0]) . ' is' : 'The available units of this version are')
+                    . ' at ' . implode(', ', $sites) . ', not where this server is. Raise a Hardware Handover to move it here first.');
+            }
+            $units = $here;
+        }
+
+        if ($serverSerial !== '') {
+            $fits = array_values(array_filter($units, function ($unit) use ($sameSerial) {
+                return trim((string)$unit['SerialNumber']) === '' || $sameSerial($unit);
+            }));
+            if (!$fits) {
+                return $no("This server's serial number is $serverSerial, but the platform unit on record is "
+                    . implode(', ', array_map($label, array_slice($units, 0, 5)))
+                    . '. Correct whichever serial is wrong, then install.');
+            }
+            $units = $fits;
+        }
+
+        if (count($units) > 1) {
+            return $no(count($units) . ' units of this version are at this site. Choose the one that is in this server.', [
+                'error_type' => 'choose_unit',
+                'units' => array_map(function ($unit) {
+                    return [
+                        'inventory_id' => (int)$unit['ID'],
+                        'asset_tag' => $unit['AssetTag'] ?? null,
+                        'serial_number' => $unit['SerialNumber'],
+                        'store_location' => $unit['StoreLocation'] ?? null,
+                    ];
+                }, $units),
+            ]);
+        }
+
+        if ($serverSerial !== '' && trim((string)$units[0]['SerialNumber']) === '') {
+            $stmt = $this->pdo->prepare('SELECT * FROM serverplatforminventory WHERE SerialNumber = ? LIMIT 1');
+            $stmt->execute([$serverSerial]);
+            if ($holder = $stmt->fetch(PDO::FETCH_ASSOC)) {
+                return $no("Serial number $serverSerial of this server is recorded on platform unit " . $label($holder)
+                    . ', which is not free to install here. Correct the records first.');
+            }
+        }
+        return ['unit' => $units[0]];
     }
 
     /**

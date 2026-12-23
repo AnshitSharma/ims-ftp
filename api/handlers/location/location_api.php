@@ -165,7 +165,8 @@ function locationObjectCounts($pdo) {
         }
         try {
             $q = $pdo->query("SELECT location_uuid, COUNT(*) AS c FROM `{$table}`
-                               WHERE location_uuid IS NOT NULL GROUP BY location_uuid");
+                               WHERE location_uuid IS NOT NULL AND " . SchemaHelper::stockOnly($pdo, $table) . "
+                               GROUP BY location_uuid");
             foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {
                 $bump($counts, $row['location_uuid'], 'components', $row['c']);
             }

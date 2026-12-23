@@ -1311,7 +1311,7 @@ class ServerBuilder {
             // condition mirrors that gate exactly so the listing and the add cannot
             // disagree: same source (server_configurations.location_uuid), a virtual
             // build is exempt (it reserves no unit -- the Compatibility Bench and saved
-            // templates are both virtual), an onboard NIC is exempt, an unknown site on
+            // templates are both virtual), an unknown site on
             // either side offers nothing, and a missing column means the seeder has not
             // run, so nothing is filtered. Applied before the LIMIT, so the scan cap is
             // spent on stock that can actually be fitted.
@@ -1324,16 +1324,16 @@ class ServerBuilder {
             $siteParams = [];
             $siteCondition = '';
             if ($siteFiltered) {
-                $onboardExempt = SchemaHelper::hasColumn($this->pdo, $table, 'SourceType')
-                    ? " OR SourceType = 'onboard'" : '';
                 if ($siteLocationUuid !== '') {
-                    $siteCondition = "(location_uuid = ?{$onboardExempt})";
+                    $siteCondition = 'location_uuid = ?';
                     $siteParams[] = $siteLocationUuid;
                 } else {
-                    $siteCondition = "(1 = 0{$onboardExempt})";
+                    $siteCondition = '1 = 0';
                 }
                 $whereClause .= " AND {$siteCondition}";
             }
+            // A port built into a board is not a card that can be fitted.
+            $whereClause .= ' AND ' . SchemaHelper::stockOnly($this->pdo, $table);
 
             if ($isSandbox) {
                 // One candidate per catalogued model. No stock is read, so there is no
@@ -1582,7 +1582,7 @@ class ServerBuilder {
                            SUM(CASE WHEN Status = 2 THEN 1 ELSE 0 END) as in_use_count,
                            SUM(CASE WHEN Status = 0 THEN 1 ELSE 0 END) as failed_count
                     FROM `$table`
-                    WHERE UUID IN ($placeholders)
+                    WHERE UUID IN ($placeholders) AND " . SchemaHelper::stockOnly($this->pdo, $table) . "
                     GROUP BY UUID
                 ");
                 $stmt->execute(array_merge($siteParams, $summaryUuids));

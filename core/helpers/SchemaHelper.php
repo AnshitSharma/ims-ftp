@@ -98,4 +98,19 @@ class SchemaHelper
         $GLOBALS['_schema_table_cache'][$table] = $exists;
         return $exists;
     }
+
+    /**
+     * SQL condition for rows that are stock. A port built into a system board has a
+     * nicinventory row too, but it is part of the board and never a spare.
+     *
+     * @param PDO    $pdo
+     * @param string $table compile-time constant or whitelisted
+     * @return string
+     */
+    public static function stockOnly($pdo, $table)
+    {
+        return $table === 'nicinventory' && self::hasColumn($pdo, $table, 'SourceType')
+            ? "(SourceType IS NULL OR SourceType <> 'onboard')"
+            : '1 = 1';
+    }
 }

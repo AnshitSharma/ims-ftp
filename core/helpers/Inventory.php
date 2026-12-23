@@ -340,7 +340,7 @@ function getComponentFieldMap($type) {
  * and the count query can never disagree on what matches.
  */
 function buildComponentSearchWhere($search, &$params, $locationUuid = null, $pdo = null, $table = null, $status = null, $filters = null) {
-    $clauses = [];
+    $clauses = $pdo !== null && $table === 'nicinventory' ? [SchemaHelper::stockOnly($pdo, $table)] : [];
 
     if ($search !== '') {
         $term = '%' . addcslashes($search, '%_\\') . '%';

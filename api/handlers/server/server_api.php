@@ -2951,7 +2951,7 @@ function getComponentCount($pdo, $componentType) {
                 SUM(CASE WHEN Status = 2 THEN 1 ELSE 0 END) as in_use,
                 SUM(CASE WHEN Status = 0 THEN 1 ELSE 0 END) as failed
             FROM $table
-        ");
+            WHERE " . SchemaHelper::stockOnly($pdo, $table));
         $stmt->execute();
         return $stmt->fetch(PDO::FETCH_ASSOC);
     } catch (Exception $e) {
@@ -3378,6 +3378,12 @@ function handleSetPlatform($serverBuilder, $user) {
         // what gates the install.
         $benchBuild = !empty($config->get('is_sandbox')) && !empty($config->get('is_virtual'));
 
+        // The exact box, when the person chose one. Optional: see claimUnit().
+        $inventoryId = trim((string)($_POST['inventory_id'] ?? ''));
+        if ($inventoryId !== '' && !ctype_digit($inventoryId)) {
+            send_json_response(0, 1, 400, "inventory_id must be a whole number");
+        }
+
         // Selectability is computed by the catalog, the same way the picker computed it.
         // A second rule here is how a greyed-out version becomes installable through a
         // hand-crafted request.
@@ -3496,32 +3502,23 @@ function handleSetPlatform($serverBuilder, $user) {
             // null identity is what the rows below are written with.
             $unit = ['ID' => null, 'SerialNumber' => null, 'AssetTag' => null];
         } else {
-            // Claim one physical box. FOR UPDATE so two concurrent installs cannot take the
-            // same unit; ORDER BY ID so the oldest stock goes out first.
-            $unitStmt = $pdo->prepare("
-                SELECT ID, SerialNumber, AssetTag
-                  FROM serverplatforminventory
-                 WHERE UUID = ? AND Status = 1
-              ORDER BY ID
-                 LIMIT 1
-                FOR UPDATE
-            ");
-            $unitStmt->execute([$versionUuid]);
-            $unit = $unitStmt->fetch(PDO::FETCH_ASSOC);
-
-            if (!$unit) {
+            $claimed = $catalog->claimUnit($configRow, $versionUuid, $inventoryId === '' ? null : (int)$inventoryId);
+            if (isset($claimed['error'])) {
                 $pdo->rollBack();
-                send_json_response(0, 1, 409, "No available unit of this platform version remains in stock", [
-                    'version_uuid' => $versionUuid
-                ]);
+                send_json_response(0, 1, 409, $claimed['error'], $claimed['data']);
             }
+            $unit = $claimed['unit'];
 
-            $claim = $pdo->prepare("
-                UPDATE serverplatforminventory
-                   SET Status = 2, status_v2 = 'installed', ServerUUID = ?, InstallationDate = NOW(), UpdatedAt = NOW()
-                 WHERE ID = ?
-            ");
-            $claim->execute([$configUuid, (int)$unit['ID']]);
+            // The box and the server are one machine, so a box without a serial takes the server's.
+            $claimValues = ['Status' => 2, 'status_v2' => 'installed', 'ServerUUID' => $configUuid];
+            if (trim((string)$unit['SerialNumber']) === '' && trim((string)$configRow['serial_number']) !== '') {
+                $claimValues['SerialNumber'] = trim((string)$configRow['serial_number']);
+            }
+            $pdo->prepare('UPDATE serverplatforminventory SET ' . implode(' = ?, ', array_keys($claimValues))
+                . ' = ?, InstallationDate = NOW(), UpdatedAt = NOW() WHERE ID = ?')
+                ->execute(array_merge(array_values($claimValues), [(int)$unit['ID']]));
+            recordStockEdit($pdo, $user['id'], 'serverplatform', $unit, $claimValues);
+            $unit = $claimValues + $unit;
         }
 
         $platformName = $catalog->displayName($platform, $version);
@@ -3688,6 +3685,19 @@ function handleSetPlatform($serverBuilder, $user) {
                     null                         // parent resolves via motherboard_uuid
                 );
             }
+        }
+
+        // The chassis came with the box, so the server's height in the rack follows it, and
+        // the box takes the server's address.
+        if (!$benchBuild) {
+            require_once __DIR__ . '/../../../core/models/rack/RackPlacement.php';
+            require_once __DIR__ . '/../../../core/models/location/LocationResolver.php';
+            $height = RackPlacement::syncHeightFromChassis($pdo, $configUuid);
+            if (!$height['success']) {
+                $pdo->rollBack();
+                send_json_response(0, 1, 409, $height['message']);
+            }
+            LocationResolver::syncConfig($pdo, $configUuid);
         }
 
         $pdo->commit();

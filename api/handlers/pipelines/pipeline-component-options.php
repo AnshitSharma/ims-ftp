@@ -161,6 +161,7 @@ try {
                 // Part of the compute platform box: shown, but neither a remove nor a
                 // replace can take it out on its own.
                 'is_platform_part' => !empty($c['platform_owned']),
+                'removable'      => !$isOnboard && empty($c['platform_owned']),
             ];
         }
 
@@ -217,22 +218,24 @@ try {
     // Two spellings of one query rather than a concatenated fragment, so the
     // location-aware column only exists where preferredUnitLocation() has
     // already confirmed the column does.
+    $stockOnly = SchemaHelper::stockOnly($pdo, $table);
     if ($preferredLocation !== null) {
         $sql = "SELECT UUID, COUNT(*) AS available_count,
                        SUM(CASE WHEN location_uuid = ? THEN 1 ELSE 0 END) AS here_count
                   FROM `{$table}`
-                 WHERE Status = 1 AND (ServerUUID IS NULL OR ServerUUID = '')
+                 WHERE Status = 1 AND (ServerUUID IS NULL OR ServerUUID = '') AND {$stockOnly}
                  GROUP BY UUID";
         $params = [$preferredLocation];
     } elseif ($anyStatus) {
         $sql = "SELECT UUID, COUNT(*) AS available_count
                   FROM `{$table}`
+                 WHERE {$stockOnly}
                  GROUP BY UUID";
         $params = [];
     } else {
         $sql = "SELECT UUID, COUNT(*) AS available_count
                   FROM `{$table}`
-                 WHERE Status = 1 AND (ServerUUID IS NULL OR ServerUUID = '')
+                 WHERE Status = 1 AND (ServerUUID IS NULL OR ServerUUID = '') AND {$stockOnly}
                  GROUP BY UUID";
         $params = [];
     }

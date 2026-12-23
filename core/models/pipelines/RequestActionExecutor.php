@@ -887,7 +887,9 @@ class RequestActionExecutor
         }
 
         foreach (['config_uuid', 'component_uuid', 'old_component_uuid', 'new_component_uuid'] as $key) {
-            if (!empty($payload[$key]) && !preg_match('/^[0-9a-fA-F-]{32,36}$/', (string)$payload[$key])) {
+            if (!empty($payload[$key]) && strpos((string)$payload[$key], 'onboard-') === 0) {
+                $errors[] = 'That network port is built into the system board, so it cannot be changed on its own';
+            } elseif (!empty($payload[$key]) && !preg_match('/^[0-9a-fA-F-]{32,36}$/', (string)$payload[$key])) {
                 $errors[] = "$key does not look like a UUID";
             }
         }

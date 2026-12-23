@@ -7,6 +7,8 @@
  * nor an ACL concern. Mechanical split: bodies unchanged, still global functions.
  */
 
+require_once __DIR__ . '/SchemaHelper.php';
+
 /**
  * Get dashboard data: per-type component counts with status breakdown,
  * plus server configuration counts.
@@ -56,7 +58,8 @@ function getDashboardData($pdo, $user) {
                 SUM(CASE WHEN Status = 1 THEN 1 ELSE 0 END) AS available,
                 SUM(CASE WHEN Status = 2 THEN 1 ELSE 0 END) AS in_use,
                 SUM(CASE WHEN Status = 0 THEN 1 ELSE 0 END) AS failed
-            FROM $tableName";
+            FROM $tableName
+            WHERE " . SchemaHelper::stockOnly($pdo, $tableName);
     }
 
     $rowsByType = [];

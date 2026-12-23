@@ -126,6 +126,7 @@ final class RemoveComponentCommand extends BaseCommand
     {
         $this->targetRow = null;
         $matches = 0;
+        $platformOwned = false;
         foreach ($current->byType($this->componentType) as $row) {
             if ($row['spec_uuid'] !== $this->componentUuid) {
                 continue;
@@ -146,6 +147,7 @@ final class RemoveComponentCommand extends BaseCommand
             // the other could not work anyway -- the release looks the unit up in
             // {type}inventory, where the platform box has no row.
             if (($row['inventory_table'] ?? null) === 'serverplatforminventory') {
+                $platformOwned = true;
                 continue;
             }
             $matches++;
@@ -162,6 +164,14 @@ final class RemoveComponentCommand extends BaseCommand
                 'ambiguous_unit',
                 "This server has $matches installed {$this->componentType} units of this model and the request "
                 . "does not say which one to remove. Pick the exact unit; a request already raised without one has to be rejected and raised again.",
+                409
+            );
+        }
+        if ($this->targetRow === null && $platformOwned) {
+            throw new CommandFailed(
+                'platform_owned',
+                "This {$this->componentType} is part of the server's compute platform and cannot be removed on its own. "
+                . 'Remove the compute platform instead.',
                 409
             );
         }

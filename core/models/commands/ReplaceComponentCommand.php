@@ -226,6 +226,19 @@ final class ReplaceComponentCommand extends BaseCommand
      */
     private function buildReplacedTarget(TargetState $current): TargetState
     {
+        // The ports are part of the board. A swap would leave the old board's behind and
+        // attach none for the new one; removing and adding handle them.
+        foreach ($this->componentType === 'motherboard' ? $current->byType('nic') : [] as $nic) {
+            if (strpos((string)$nic['spec_uuid'], 'onboard-') === 0) {
+                throw new CommandFailed(
+                    'board_has_ports',
+                    'This system board has built-in network ports, so it cannot be swapped in one step. '
+                    . 'Remove it, then add the new board.',
+                    409
+                );
+            }
+        }
+
         $withoutOld = TargetStateBuilder::withRemove($current, $this->oldRow['id'], false);
 
         // risercard added 2026-09-01: it was missing here and in
