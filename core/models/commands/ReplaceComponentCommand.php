@@ -130,7 +130,7 @@ final class ReplaceComponentCommand extends BaseCommand
                 if ((int)($row['inventory_id'] ?? 0) !== $byId) {
                     continue;
                 }
-            } elseif ($this->oldSerialNumber !== null && $row['serial_number'] !== $this->oldSerialNumber) {
+            } elseif ($this->oldSerialNumber !== null && !$this->rowHasSerial($row, $this->oldSerialNumber)) {
                 continue;
             }
             // Part of the compute platform box, not a unit of its own. Its inventory_id is a
@@ -246,9 +246,12 @@ final class ReplaceComponentCommand extends BaseCommand
         $parentId = null;
         if ($this->componentType === 'sfp' && !empty($this->options['parent_nic_uuid'])) {
             foreach ($withoutOld->byType('nic') as $nic) {
-                if ($nic['spec_uuid'] === $this->options['parent_nic_uuid']) {
+                if ($nic['spec_uuid'] !== $this->options['parent_nic_uuid']) {
+                    continue;
+                }
+                // Two cards of this model: stay in the one the old module was in.
+                if ($parentId === null || $nic['id'] === $this->oldRow['parent_id']) {
                     $parentId = $nic['id'];
-                    break;
                 }
             }
         } elseif ($this->oldRow['parent_id'] !== null) {

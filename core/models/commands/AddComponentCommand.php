@@ -22,7 +22,7 @@ require_once __DIR__ . '/../location/LocationResolver.php';
  * of this migration (INV-2: validation has exactly one owner).
  *
  * OPTIONS vocabulary (per the pack's skim map of ServerBuilder 440-930):
- * serial_number, inventory_id, slot_position, parent_nic_uuid, port_index,
+ * serial_number, inventory_id, slot_position, parent_nic_uuid, parent_nic_id, port_index,
  * override_used, notes. inventory_id (2026-12-18) names the exact stock unit
  * and wins over serial_number.
  *
@@ -260,7 +260,9 @@ final class AddComponentCommand extends BaseCommand
             return null;
         }
         foreach ($current->byType('nic') as $nic) {
-            if ($nic['spec_uuid'] === $this->options['parent_nic_uuid']) {
+            // parent_nic_id is the card's config_components id: it tells twins apart.
+            if ($nic['spec_uuid'] === $this->options['parent_nic_uuid']
+                && (empty($this->options['parent_nic_id']) || (int)$nic['id'] === (int)$this->options['parent_nic_id'])) {
                 // Synthetic ids from TargetStateBuilder are negative; only a real
                 // config_components row can be a persisted FK target.
                 return is_int($nic['id']) && $nic['id'] > 0 ? $nic['id'] : null;

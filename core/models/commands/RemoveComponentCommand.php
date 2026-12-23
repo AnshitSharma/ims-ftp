@@ -113,6 +113,15 @@ final class RemoveComponentCommand extends BaseCommand
         }, $this->cascadeRows);
     }
 
+    /** The stock unit execute() took out, or null for a build that holds no units. */
+    public function removedUnit(): ?array
+    {
+        return empty($this->targetRow['inventory_id']) ? null : [
+            'inventory_id' => (int)$this->targetRow['inventory_id'],
+            'serial_number' => $this->targetRow['serial_number'],
+        ];
+    }
+
     protected function buildTarget(TargetState $current, array $lockedRow): TargetState
     {
         $this->targetRow = null;
@@ -121,7 +130,7 @@ final class RemoveComponentCommand extends BaseCommand
             if ($row['spec_uuid'] !== $this->componentUuid) {
                 continue;
             }
-            if ($this->serialNumber !== null && $row['serial_number'] !== $this->serialNumber) {
+            if ($this->inventoryId === null && $this->serialNumber !== null && !$this->rowHasSerial($row, $this->serialNumber)) {
                 continue;
             }
             if ($this->inventoryId !== null

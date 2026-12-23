@@ -350,6 +350,23 @@ abstract class BaseCommand
         }
     }
 
+    /**
+     * Does this installed row stand for the unit with this serial? The row's own copy was
+     * taken at install, so a serial entered or corrected since is read from the unit.
+     */
+    protected function rowHasSerial(array $row, string $serial): bool
+    {
+        if ($row['serial_number'] === $serial) {
+            return true;
+        }
+        if (empty($row['inventory_table']) || empty($row['inventory_id'])) {
+            return false;
+        }
+        $stmt = $this->pdo->prepare("SELECT SerialNumber FROM `{$row['inventory_table']}` WHERE ID = ?");
+        $stmt->execute([$row['inventory_id']]);
+        return $stmt->fetchColumn() === $serial;
+    }
+
     /** @return int server_configurations.revision for this command's config, read fresh after apply(). */
     protected function currentRevision(): int
     {

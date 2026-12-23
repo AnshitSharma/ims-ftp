@@ -174,7 +174,7 @@ class ServerBuilder {
             $placeholders = implode(',', array_fill(0, count($uuidList), '?'));
             $params = $uuidList;
 
-            $sql = "SELECT UUID, SerialNumber, Status FROM `$table` WHERE UUID IN ($placeholders)";
+            $sql = "SELECT * FROM `$table` WHERE UUID IN ($placeholders)";
             if ($serverUuid !== null) {
                 // Ownership is the question being asked, exactly as in getComponentDetails --
                 // see the long note there about a build advertising another build's serial.
@@ -188,6 +188,8 @@ class ServerBuilder {
                 $stmt->execute($params);
                 foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
                     $prefetched[$type][$row['UUID']][] = [
+                        'ID' => (int)$row['ID'],
+                        'AssetTag' => $row['AssetTag'] ?? null,
                         'SerialNumber' => $row['SerialNumber'],
                         'Status' => $row['Status'],
                     ];
@@ -1342,7 +1344,7 @@ class ServerBuilder {
             } else {
                 // Get components (limit to 200 for performance)
                 $stmt = $this->pdo->prepare("
-                    SELECT UUID, SerialNumber, Status, Location, Notes, ServerUUID
+                    SELECT *
                     FROM $table
                     $whereClause
                     ORDER BY (Status = 1) DESC, SerialNumber ASC
@@ -1480,6 +1482,9 @@ class ServerBuilder {
                     'uuid' => $component['UUID'],
                     'component_name' => $this->getComponentNameFromSpec($componentType, $component['UUID']),
                     'serial_number' => $component['SerialNumber'],
+                    // What server-add-component takes to install exactly this unit.
+                    'inventory_id' => isset($component['ID']) ? (int)$component['ID'] : null,
+                    'asset_tag' => $component['AssetTag'] ?? null,
                     'status' => $componentStatus,
                     'status_label' => $statusLabels[$componentStatus] ?? 'unknown',
                     'available_for_use' => ($componentStatus === 1),
@@ -2149,7 +2154,7 @@ class ServerBuilder {
      * @param string $configUuid    Server configuration UUID (used to read installed SFPs)
      * @return int|null             First available port index (1-based), or null if all occupied
      */
-    public function autoAssignSFPPort($nicUuid, $configUuid) {
+    public function autoAssignSFPPort($nicUuid, $configUuid, $nicRowId = null) {
         try {
             // Step 1: Determine the total port count for this NIC
             $portCount = 0;
@@ -2228,6 +2233,8 @@ class ServerBuilder {
                 foreach ($this->componentsFromRows($row) as $entry) {
                     if (($entry['component_type'] ?? null) !== 'sfp') { continue; }
                     if (($entry['parent_nic_uuid'] ?? null) !== $nicUuid) { continue; }
+                    // $nicRowId names the card; two of one model each have their own ports.
+                    if ($nicRowId !== null && (int)($entry['parent_component_id'] ?? 0) !== (int)$nicRowId) { continue; }
                     if (($entry['port_index'] ?? null) === null) { continue; }
                     $occupiedPorts[] = (int)$entry['port_index'];
                 }
@@ -2327,7 +2334,19 @@ class ServerBuilder {
                 // Get serial number from inventory table (fallback only), excluding already assigned ones
                 $excludeSerials = $assignedSerials[$type] ?? [];
 
-                $inventoryDetails = $this->pickPrefetchedDetail($prefetchedDetails, $type, $uuid, $excludeSerials);
+                // The row names its unit, so read that one. Picking by model could hand a
+                // unit without a serial the serial of its twin.
+                $unitId = empty($component['platform_owned']) ? ($component['inventory_id'] ?? null) : null;
+                $inventoryDetails = null;
+                foreach ($unitId === null ? [] : ($prefetchedDetails[$type][$uuid] ?? []) as $detail) {
+                    if ($detail['ID'] === $unitId) {
+                        $inventoryDetails = $detail;
+                        break;
+                    }
+                }
+                if ($inventoryDetails === null) {
+                    $inventoryDetails = $this->pickPrefetchedDetail($prefetchedDetails, $type, $uuid, $excludeSerials);
+                }
                 if ($inventoryDetails === false) {
                     // Not covered by the prefetch (its query failed, or the type has no
                     // inventory table). Fall back to the original per-component read so this
@@ -2344,7 +2363,10 @@ class ServerBuilder {
                 // falsy values) and posted to server-remove-component, where it matched no
                 // row -- "Component not found in configuration with SerialNumber
                 // 'Not Found'". Display copy belongs in the renderer, not in a data field.
-                $serialNumber = $component['serial_number'] ?? $inventoryDetails['SerialNumber'] ?? null;
+                // Only the unit itself is fresher: its serial may have been corrected since.
+                $isExactUnit = $unitId !== null && ($inventoryDetails['ID'] ?? null) === $unitId;
+                $serialNumber = ($isExactUnit ? $inventoryDetails['SerialNumber'] : null)
+                    ?? $component['serial_number'] ?? $inventoryDetails['SerialNumber'] ?? null;
 
                 // Track assigned serial to avoid duplicates when multiple identical components exist
                 if ($serialNumber !== null && strpos($serialNumber, 'VIRTUAL-') !== 0) {
@@ -2362,6 +2384,7 @@ class ServerBuilder {
                     // belongs to serverplatforminventory and could match another unit here.
                     'inventory_id' => empty($component['platform_owned']) ? ($component['inventory_id'] ?? null) : null,
                     'serial_number' => $serialNumber,
+                    'asset_tag' => $isExactUnit ? $inventoryDetails['AssetTag'] : null,
                     'component_name' => $this->getComponentNameFromSpec($type, $uuid),
                     'quantity' => $component['quantity'],
                     'added_at' => $component['added_at']
@@ -2386,6 +2409,7 @@ class ServerBuilder {
                 if ($type === 'sfp') {
                     if (!empty($component['parent_nic_uuid'])) {
                         $simplifiedComponent['parent_nic_uuid'] = $component['parent_nic_uuid'];
+                        $simplifiedComponent['parent_component_id'] = $component['parent_component_id'] ?? null;
                     }
                     if (isset($component['port_index'])) {
                         $simplifiedComponent['port_index'] = $component['port_index'];

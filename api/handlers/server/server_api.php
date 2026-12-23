@@ -791,6 +791,14 @@ function handleAddComponent($serverBuilder, $user) {
         send_json_response(0, 1, 400, "quantity must be at least 1");
     }
 
+    $inventoryId = trim((string)($_POST['inventory_id'] ?? ''));
+    if ($inventoryId !== '' && !ctype_digit($inventoryId)) {
+        send_json_response(0, 1, 400, "inventory_id must be a whole number");
+    }
+    if ($inventoryId !== '' && $quantity > 1) {
+        send_json_response(0, 1, 400, "inventory_id names one unit, so quantity must be 1");
+    }
+
     // Basic component type validation
     $validComponentTypes = ['chassis', 'cpu', 'motherboard', 'ram', 'storage', 'nic', 'caddy', 'pciecard', 'risercard', 'hbacard', 'sfp'];
     if (!in_array($componentType, $validComponentTypes)) {
@@ -829,48 +837,67 @@ function handleAddComponent($serverBuilder, $user) {
         // a free port. Zero or several is still a 400 -- now naming the candidates
         // rather than restating the parameter -- because guessing which card a module
         // goes into is not a decision this endpoint gets to make silently.
-        if (empty($parentNicUuid)) {
-            // Read through ConfigReadRouter, NOT ServerBuilder::getConfigComponents():
-            // that method deliberately drops onboard NICs (it feeds virtual-template
-            // import, which must not copy them), and an onboard port is very often the
-            // only place an SFP can go.
-            require_once __DIR__ . '/../../../core/models/config/ConfigReadRouter.php';
+        // Read through ConfigReadRouter, NOT ServerBuilder::getConfigComponents():
+        // that method deliberately drops onboard NICs (it feeds virtual-template
+        // import, which must not copy them), and an onboard port is very often the
+        // only place an SFP can go.
+        require_once __DIR__ . '/../../../core/models/config/ConfigReadRouter.php';
+        $nicRows = [];
+        $takenPorts = [];
+        $configRowForSfp = ServerConfiguration::loadByUuid($pdo, $configUuid);
+        $installedRows = $configRowForSfp ? ConfigReadRouter::components($serverBuilder, $pdo, $configRowForSfp->getData()) : [];
+        foreach ($installedRows as $entry) {
+            if ($entry['component_type'] === 'nic' && !empty($entry['component_uuid'])) {
+                $nicRows[(int)$entry['config_component_id']] = $entry['component_uuid'];
+            } elseif ($entry['component_type'] === 'sfp' && $entry['port_index'] !== null) {
+                $takenPorts[(int)($entry['parent_component_id'] ?? 0)][$entry['port_index']] = true;
+            }
+        }
+
+        // parent_nic_id is the card's config_component_id. The model alone cannot tell two
+        // identical cards apart, so without it the first one with room takes the module.
+        $parentNicId = ctype_digit((string)($_POST['parent_nic_id'] ?? '')) ? (int)$_POST['parent_nic_id'] : null;
+        if ($parentNicId !== null) {
+            if (!isset($nicRows[$parentNicId]) || (!empty($parentNicUuid) && $nicRows[$parentNicId] !== $parentNicUuid)) {
+                send_json_response(0, 1, 400, "That network card is not installed in this server");
+            }
+            $parentNicUuid = $nicRows[$parentNicId];
+        } else {
             $candidateNics = [];
-            $configRowForSfp = ServerConfiguration::loadByUuid($pdo, $configUuid);
-            if ($configRowForSfp) {
-                $sfpNicRows = ConfigReadRouter::components($serverBuilder, $pdo, $configRowForSfp->getData());
-                foreach ($sfpNicRows as $entry) {
-                    if (($entry['component_type'] ?? null) !== 'nic') {
-                        continue;
-                    }
-                    $candidateUuid = $entry['component_uuid'] ?? null;
-                    if ($candidateUuid === null || isset($candidateNics[$candidateUuid])) {
-                        continue;
-                    }
-                    if ($serverBuilder->autoAssignSFPPort($candidateUuid, $configUuid)) {
-                        $candidateNics[$candidateUuid] = true;
-                    }
+            foreach ($nicRows as $nicId => $nicUuid) {
+                if (!empty($parentNicUuid) && $nicUuid !== $parentNicUuid) {
+                    continue;
+                }
+                if ($portIndex !== null && !empty($parentNicUuid)
+                    ? empty($takenPorts[$nicId][$portIndex])
+                    : $serverBuilder->autoAssignSFPPort($nicUuid, $configUuid, $nicId)) {
+                    $candidateNics[$nicId] = $nicUuid;
                 }
             }
-            $candidateNics = array_keys($candidateNics);
 
-            if (count($candidateNics) === 1) {
-                $parentNicUuid = $candidateNics[0];
+            if (!empty($parentNicUuid)) {
+                $parentNicId = key($candidateNics);
+            } elseif (count($candidateNics) === 1) {
+                $parentNicId = key($candidateNics);
+                $parentNicUuid = $candidateNics[$parentNicId];
             } elseif (count($candidateNics) === 0) {
                 send_json_response(0, 1, 400, "No network card in this configuration has a free port for an SFP module", [
                     'hint' => 'Add a NIC first, or free a port on an existing one'
                 ]);
             } else {
                 send_json_response(0, 1, 400, "Several network cards could host this SFP module -- name one", [
-                    'hint' => 'Pass parent_nic_uuid to say which NIC this SFP goes into',
-                    'candidate_nic_uuids' => $candidateNics
+                    'hint' => 'Pass parent_nic_id to say which NIC this SFP goes into',
+                    'candidate_nic_uuids' => array_values(array_unique($candidateNics)),
+                    'candidate_nics' => array_map(function ($id, $uuid) {
+                        return ['parent_nic_id' => $id, 'parent_nic_uuid' => $uuid];
+                    }, array_keys($candidateNics), array_values($candidateNics))
                 ]);
             }
         }
 
         if (empty($portIndex) || $portIndex < 1) {
             // Auto-assign port index: find first available port on this NIC
-            $portIndex = $serverBuilder->autoAssignSFPPort($parentNicUuid, $configUuid);
+            $portIndex = $serverBuilder->autoAssignSFPPort($parentNicUuid, $configUuid, $parentNicId);
             if (!$portIndex) {
                 send_json_response(0, 1, 400, "port_index is required for SFP modules and must be >= 1", [
                     'hint' => 'Specify which port number on the NIC (1, 2, 3, etc.) - all ports may be occupied'
@@ -909,6 +936,7 @@ function handleAddComponent($serverBuilder, $user) {
         // Use original component addition method
         $componentOptions = [
             'quantity' => $quantity,
+            'inventory_id' => $inventoryId, // the exact stock unit; wins over the serial
             'serial_number' => $serialNumber, // CRITICAL: Pass serial_number to identify specific physical component
             'slot_position' => $slotPosition,
             'notes' => $notes,
@@ -918,6 +946,7 @@ function handleAddComponent($serverBuilder, $user) {
         // Add SFP-specific parameters
         if ($componentType === 'sfp') {
             $componentOptions['parent_nic_uuid'] = $parentNicUuid;
+            $componentOptions['parent_nic_id'] = $parentNicId;
             $componentOptions['port_index'] = $portIndex;
         }
 
@@ -991,7 +1020,8 @@ function handleAddComponent($serverBuilder, $user) {
                     'quantity' => $quantity,
                     'status_override_used' => $override,
                     'server_uuid_updated' => $configUuid,
-                    'slot_position' => $result['slot_position'] ?? $slotPosition ?? 'Not assigned'
+                    'slot_position' => $result['slot_position'] ?? $slotPosition ?? 'Not assigned',
+                    'unit' => $quantity > 1 ? null : $addCommand->boundUnit()
                 ],
                 'timestamp' => date('Y-m-d H:i:s')
             ];
@@ -1250,6 +1280,7 @@ function handleRemoveComponent($serverBuilder, $user) {
                 'component_removed' => [
                     'type' => $componentType,
                     'uuid' => $componentUuid,
+                    'unit' => $removeCommand->removedUnit(),
                     'server_uuid_cleared' => true
                 ]
             ];

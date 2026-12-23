@@ -311,7 +311,13 @@ class RequestActionExecutor
                 }
                 return $label;
             case 'server.config.update':
-                return "Update details of server {$where}";
+                // The fields, and where a location change takes it: that one moves the server.
+                $fields = isset($payload['fields']) && is_array($payload['fields']) ? $payload['fields'] : [];
+                $names = array_map(function ($field) use ($fields) {
+                    return $field === 'location' && is_scalar($fields[$field])
+                        ? "location to {$fields[$field]}" : str_replace('_', ' ', $field);
+                }, array_keys($fields));
+                return "Update details of server {$where}" . ($names ? ' — ' . implode(', ', $names) : '');
             case 'server.config.transition':
                 return "Set server {$where} to " . (isset($payload['to_status']) ? $payload['to_status'] : '?');
             case 'server.relocate':

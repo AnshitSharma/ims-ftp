@@ -228,6 +228,8 @@ final class ConfigReadRouter
                 $component['parent_nic_uuid'] = $parentId !== null && isset($specById[$parentId])
                     ? $specById[$parentId]
                     : null;
+                // Which card, when two of one model are installed.
+                $component['parent_component_id'] = $component['parent_nic_uuid'] === null ? null : $parentId;
                 $component['port_index'] = self::portIndexFromSlotRef($row['slot_ref'] ?? null);
                 if ($component['parent_nic_uuid'] === null) {
                     // Legacy tags the unassigned_sfps branch this way; a SFP with no

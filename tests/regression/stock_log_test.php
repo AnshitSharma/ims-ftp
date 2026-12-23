@@ -170,6 +170,15 @@ $log = fresh();
 check('letters the notes column cannot hold become ?, and stay in the values', strpos($log[0]['notes'], "? caf\u{00E9}") !== false
     && json_decode($log[0]['new_data'], true)['Notes'] === "\u{092D} caf\u{00E9}");
 
+$pdo->exec("INSERT INTO config_components (id, config_uuid, component_type, inventory_table, inventory_id, removed_at) VALUES
+    (900, 'c', 'cpu', 'cpuinventory', {$made['id']}, NULL), (901, 'c', 'cpu', 'cpuinventory', {$made['id']}, '2026-01-01'), (902, 'c', 'ram', 'raminventory', {$made['id']}, NULL)");
+updateComponent($pdo, 'cpu', $made['id'], ['SerialNumber' => 'SN9'], 8);
+check('the copy of a serial in the build follows an edit, and only that one',
+    array_column(rows('SELECT serial_number s FROM config_components ORDER BY id'), 's') === ['SN9', null, null]);
+updateComponent($pdo, 'cpu', $made['id'], ['SerialNumber' => 'SN1'], 8);
+$pdo->exec('DELETE FROM config_components');
+fresh();
+
 echo "-- the log cannot be written --\n";
 $pdo->exec('ALTER TABLE inventory_log RENAME TO away');
 $count = rows('SELECT COUNT(*) n FROM cpuinventory')[0]['n'];

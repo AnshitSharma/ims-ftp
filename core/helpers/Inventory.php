@@ -1254,6 +1254,14 @@ function updateComponent($pdo, $type, $id, $data, $userId) {
 
             recordStockEdit($pdo, $userId, $type, $existing, $safeData);
 
+            // A build keeps its own copy of the serial, and removal looks the unit up by it.
+            if (array_key_exists('SerialNumber', $safeData)
+                && (string)$safeData['SerialNumber'] !== (string)$existing['SerialNumber']) {
+                $pdo->prepare('UPDATE config_components SET serial_number = ?
+                                WHERE inventory_table = ? AND inventory_id = ? AND removed_at IS NULL')
+                    ->execute([$safeData['SerialNumber'], $tableName, $id]);
+            }
+
             if ($ownsTransaction) {
                 $pdo->commit();
             }
