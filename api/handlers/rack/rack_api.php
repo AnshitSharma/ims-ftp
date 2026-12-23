@@ -547,6 +547,7 @@ function handleRackUpdate($pdo, $user) {
         }
 
         $values[] = $rackUuid;
+        $pdo->beginTransaction();
         $stmt = $pdo->prepare("UPDATE racks SET " . implode(', ', $fields) . ", updated_at = NOW() WHERE rack_uuid = ?");
         $stmt->execute($values);
 
@@ -557,6 +558,7 @@ function handleRackUpdate($pdo, $user) {
         if ($addressChanged) {
             $resynced = LocationResolver::syncRack($pdo, $rackUuid);
         }
+        $pdo->commit();
 
         logActivity($pdo, $user['id'], 'Rack updated', 'rack', null,
             "Updated rack: " . $rack['name']
@@ -567,6 +569,9 @@ function handleRackUpdate($pdo, $user) {
             'resynced' => $resynced,
         ]);
     } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
         error_log("handleRackUpdate error: " . $e->getMessage());
         send_json_response(0, 1, 500, "Failed to update rack");
     }

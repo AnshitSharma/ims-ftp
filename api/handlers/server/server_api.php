@@ -310,26 +310,21 @@ function applyServerLocationFromText($pdo, $configUuid, $locationText) {
         return 0;
     }
 
-    try {
-        $stmt = $pdo->prepare("SELECT location_uuid FROM locations WHERE name = ? AND is_active = 1 LIMIT 1");
-        $stmt->execute([$locationText]);
-        $locationUuid = $stmt->fetchColumn();
-        if ($locationUuid === false) {
-            return 0;
-        }
-
-        // Racked servers take their location from the rack; this text change
-        // must not override it.
-        $address = LocationResolver::resolveForConfig($pdo, $configUuid);
-        if ($address !== null && $address['is_racked']) {
-            return 0;
-        }
-
-        return applyServerLocation($pdo, $configUuid, $locationUuid);
-    } catch (Throwable $e) {
-        error_log("applyServerLocationFromText error: " . $e->getMessage());
+    $stmt = $pdo->prepare("SELECT location_uuid FROM locations WHERE name = ? AND is_active = 1 LIMIT 1");
+    $stmt->execute([$locationText]);
+    $locationUuid = $stmt->fetchColumn();
+    if ($locationUuid === false) {
         return 0;
     }
+
+    // Racked servers take their location from the rack; this text change
+    // must not override it.
+    $address = LocationResolver::resolveForConfig($pdo, $configUuid);
+    if ($address !== null && $address['is_racked']) {
+        return 0;
+    }
+
+    return applyServerLocation($pdo, $configUuid, $locationUuid);
 }
 
 /**
@@ -355,14 +350,10 @@ function clearComponentLocations($pdo, $configUuid) {
             $sets[] = 'location_uuid = NULL';
         }
 
-        try {
-            $stmt = $pdo->prepare("UPDATE `{$table}` SET " . implode(', ', $sets)
-                . ", UpdatedAt = NOW() WHERE ServerUUID = ?");
-            $stmt->execute([$configUuid]);
-            $touched += $stmt->rowCount();
-        } catch (Throwable $e) {
-            error_log("clearComponentLocations error on {$table}: " . $e->getMessage());
-        }
+        $stmt = $pdo->prepare("UPDATE `{$table}` SET " . implode(', ', $sets)
+            . ", UpdatedAt = NOW() WHERE ServerUUID = ?");
+        $stmt->execute([$configUuid]);
+        $touched += $stmt->rowCount();
     }
 
     return $touched;
@@ -621,12 +612,9 @@ function handleUpdateConfiguration($serverBuilder, $user) {
         $sql = "UPDATE server_configurations SET " . implode(', ', $updateFields) . " WHERE config_uuid = ?";
         $updateValues[] = $configUuid;
         
+        $pdo->beginTransaction();
         $stmt = $pdo->prepare($sql);
-        $result = $stmt->execute($updateValues);
-        
-        if (!$result) {
-            send_json_response(0, 1, 500, "Failed to update configuration");
-        }
+        $stmt->execute($updateValues);
         
         // Log the update action
         // G.1 — see ServerBuilder. This wrote the second copy of
@@ -642,6 +630,7 @@ function handleUpdateConfiguration($serverBuilder, $user) {
         if (isset($changes['location'])) {
             $componentsUpdated = applyServerLocationFromText($pdo, $configUuid, $changes['location']['new']);
         }
+        $pdo->commit();
 
         // Get updated configuration details
         $updatedConfig = ServerConfiguration::loadByUuid($pdo, $configUuid);
@@ -675,7 +664,10 @@ function handleUpdateConfiguration($serverBuilder, $user) {
             'updated_at' => date('Y-m-d H:i:s')
         ]);
         
-    } catch (Exception $e) {
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
         error_log("Error updating configuration: " . $e->getMessage());
         send_json_response(0, 1, 500, "Failed to update configuration");
     }

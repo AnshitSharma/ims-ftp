@@ -40,6 +40,29 @@ function handleDashboardOperations($operation, $user) {
             ]);
             break;
 
+        // Do the stock, build and rack records still agree? Read only, admins only.
+        case 'check-records':
+            $acl = $GLOBALS['acl'] ?? null;
+            if (!$acl instanceof ACL) {
+                $acl = new ACL($pdo);
+            }
+            if (!$acl->hasRole($user['id'], ['admin', 'super_admin'])) {
+                send_json_response(0, 1, 403, "Insufficient permissions: admin role required");
+            }
+            $checkFile = __DIR__ . '/../../../core/helpers/StockCheck.php';
+            if (!is_readable($checkFile)) {
+                send_json_response(0, 1, 503, "The records check is not available on this deployment");
+            }
+            require_once $checkFile;
+            try {
+                $report = StockCheck::run($pdo);
+            } catch (Throwable $e) {
+                error_log("check-records error: " . $e->getMessage());
+                send_json_response(0, 1, 500, "The records check failed");
+            }
+            send_json_response(1, 1, 200, $report['agree'] ? "All records agree" : "Some records do not agree", $report);
+            break;
+
         case 'get-logs':
             // Admin/super admin only
             if (!hasPermission($pdo, 'acl.manage', $user['id']) && !hasPermission($pdo, 'users.view', $user['id'])) {

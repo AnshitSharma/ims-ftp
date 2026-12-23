@@ -97,9 +97,10 @@ class LocationResolver
      * Unracked -> falls back to the config's own location_uuid (a staging room,
      *             a bench, in transit), with no rack and no U.
      *
+     * @param bool $orThrow a move must fail when the address cannot be read; a page may go without
      * @return array|null null only when the config does not exist.
      */
-    public static function resolveForConfig($pdo, $configUuid)
+    public static function resolveForConfig($pdo, $configUuid, $orThrow = false)
     {
         $hasLocations   = SchemaHelper::hasTable($pdo, 'locations');
         $rackHasLoc     = SchemaHelper::hasColumn($pdo, 'racks', 'location_uuid');
@@ -149,6 +150,9 @@ class LocationResolver
             $row = $stmt->fetch(PDO::FETCH_ASSOC);
         } catch (Throwable $e) {
             error_log("LocationResolver::resolveForConfig error: " . $e->getMessage());
+            if ($orThrow) {
+                throw $e;
+            }
             return null;
         }
 
@@ -462,12 +466,13 @@ class LocationResolver
      *
      * Runs in the caller's transaction on purpose: a move that relocated the
      * server but only half its components would be worse than one that failed.
+     * So a failed update throws, and the caller rolls the whole move back.
      *
      * @return int number of inventory rows updated.
      */
     public static function syncConfig($pdo, $configUuid)
     {
-        $addr = self::resolveForConfig($pdo, $configUuid);
+        $addr = self::resolveForConfig($pdo, $configUuid, true);
         if ($addr === null) {
             return 0;
         }
@@ -509,13 +514,9 @@ class LocationResolver
         }
 
         $values[] = $configUuid;
-        try {
-            $stmt = $pdo->prepare("UPDATE server_configurations SET " . implode(', ', $fields)
-                . " WHERE config_uuid = ?");
-            $stmt->execute($values);
-        } catch (Throwable $e) {
-            error_log("LocationResolver::syncConfigRow error: " . $e->getMessage());
-        }
+        $stmt = $pdo->prepare("UPDATE server_configurations SET " . implode(', ', $fields)
+            . " WHERE config_uuid = ?");
+        $stmt->execute($values);
     }
 
     /**
@@ -553,16 +554,11 @@ class LocationResolver
 
             $values[] = $configUuid;
 
-            try {
-                $stmt = $pdo->prepare("UPDATE `{$table}` SET " . implode(', ', $fields)
-                    . ", UpdatedAt = NOW() WHERE ServerUUID = ?");
-                $stmt->execute($values);
-                $touched += $stmt->rowCount();
-            } catch (Throwable $e) {
-                // One unmigrated table must not abandon the other eleven
-                // mid-move. Logged loudly; the move still completes.
-                error_log("LocationResolver::syncComponentRows error on {$table}: " . $e->getMessage());
-            }
+            // A missing table was skipped above, so an error here is a real one.
+            $stmt = $pdo->prepare("UPDATE `{$table}` SET " . implode(', ', $fields)
+                . ", UpdatedAt = NOW() WHERE ServerUUID = ?");
+            $stmt->execute($values);
+            $touched += $stmt->rowCount();
         }
 
         return $touched;
@@ -575,6 +571,8 @@ class LocationResolver
      * move, but the answer to "where are they" did, and 200 components must not
      * be left describing the old site.
      *
+     * Call inside a transaction: a failed update throws.
+     *
      * @return array{configs:int, components:int}
      */
     public static function syncRack($pdo, $rackUuid)
@@ -582,53 +580,45 @@ class LocationResolver
         $configs = 0;
         $components = 0;
 
-        try {
-            $stmt = $pdo->prepare("SELECT config_uuid FROM rack_servers WHERE rack_uuid = ?");
-            $stmt->execute([$rackUuid]);
-            foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $configUuid) {
-                $components += self::syncConfig($pdo, $configUuid);
-                $configs++;
-            }
-        } catch (Throwable $e) {
-            error_log("LocationResolver::syncRack error: " . $e->getMessage());
+        $stmt = $pdo->prepare("SELECT config_uuid FROM rack_servers WHERE rack_uuid = ?");
+        $stmt->execute([$rackUuid]);
+        foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $configUuid) {
+            $components += self::syncConfig($pdo, $configUuid);
+            $configs++;
         }
 
         // Network devices racked here move with the rack too. Their site is
         // derived from it exactly like a server's, so a re-sited rack must not
         // leave its switches describing the old one. Never blanks a location the
         // rack cannot supply.
-        try {
-            if (self::deviceTablesExist($pdo)) {
-                $rack = $pdo->prepare("SELECT name, location"
-                    . (SchemaHelper::hasColumn($pdo, 'racks', 'location_uuid') ? ", location_uuid" : ", NULL AS location_uuid")
-                    . " FROM racks WHERE rack_uuid = ? LIMIT 1");
-                $rack->execute([$rackUuid]);
-                $r = $rack->fetch(PDO::FETCH_ASSOC);
-                if ($r) {
-                    $name = self::locationName($pdo, $r['location_uuid']) ?: (!empty($r['location']) ? $r['location'] : null);
-                    $fields = [];
-                    $values = [];
-                    if (!empty($r['location_uuid']) && SchemaHelper::hasColumn($pdo, 'networkdeviceinventory', 'location_uuid')) {
-                        $fields[] = 'd.location_uuid = ?';
-                        $values[] = $r['location_uuid'];
-                    }
-                    if ($name !== null && $name !== '') {
-                        $fields[] = 'd.Location = ?';
-                        $values[] = $name;
-                    }
-                    if (!empty($fields)) {
-                        $values[] = $rackUuid;
-                        $upd = $pdo->prepare("UPDATE networkdeviceinventory d
-                                JOIN rack_network_devices rn ON rn.inventory_id = d.ID
-                                 SET " . implode(', ', $fields) . ", d.UpdatedAt = NOW()
-                               WHERE rn.rack_uuid = ?");
-                        $upd->execute($values);
-                        $components += $upd->rowCount();
-                    }
+        if (self::deviceTablesExist($pdo)) {
+            $rack = $pdo->prepare("SELECT name, location"
+                . (SchemaHelper::hasColumn($pdo, 'racks', 'location_uuid') ? ", location_uuid" : ", NULL AS location_uuid")
+                . " FROM racks WHERE rack_uuid = ? LIMIT 1");
+            $rack->execute([$rackUuid]);
+            $r = $rack->fetch(PDO::FETCH_ASSOC);
+            if ($r) {
+                $name = self::locationName($pdo, $r['location_uuid']) ?: (!empty($r['location']) ? $r['location'] : null);
+                $fields = [];
+                $values = [];
+                if (!empty($r['location_uuid']) && SchemaHelper::hasColumn($pdo, 'networkdeviceinventory', 'location_uuid')) {
+                    $fields[] = 'd.location_uuid = ?';
+                    $values[] = $r['location_uuid'];
+                }
+                if ($name !== null && $name !== '') {
+                    $fields[] = 'd.Location = ?';
+                    $values[] = $name;
+                }
+                if (!empty($fields)) {
+                    $values[] = $rackUuid;
+                    $upd = $pdo->prepare("UPDATE networkdeviceinventory d
+                            JOIN rack_network_devices rn ON rn.inventory_id = d.ID
+                             SET " . implode(', ', $fields) . ", d.UpdatedAt = NOW()
+                           WHERE rn.rack_uuid = ?");
+                    $upd->execute($values);
+                    $components += $upd->rowCount();
                 }
             }
-        } catch (Throwable $e) {
-            error_log("LocationResolver::syncRack devices error: " . $e->getMessage());
         }
 
         return ['configs' => $configs, 'components' => $components];

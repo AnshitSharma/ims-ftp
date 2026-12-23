@@ -159,27 +159,24 @@ class RackPlacement
 
     /**
      * Rewrite server_configurations.rack_position from the real placement.
-     * Clears it to NULL when the server is not in any rack.
+     * Clears it to NULL when the server is not in any rack. A failed write throws, so the
+     * move it belongs to is rolled back.
      */
     public static function syncPositionText($pdo, $configUuid)
     {
-        try {
-            $placement = self::getPlacement($pdo, $configUuid);
+        $placement = self::getPlacement($pdo, $configUuid);
 
-            $text = null;
-            if ($placement) {
-                $text = self::positionText(
-                    $placement['start_u'],
-                    $placement['u_height'],
-                    $placement['slot_index']
-                );
-            }
-
-            $stmt = $pdo->prepare("UPDATE server_configurations SET rack_position = ? WHERE config_uuid = ?");
-            $stmt->execute([$text, $configUuid]);
-        } catch (Throwable $e) {
-            error_log("RackPlacement::syncPositionText error: " . $e->getMessage());
+        $text = null;
+        if ($placement) {
+            $text = self::positionText(
+                $placement['start_u'],
+                $placement['u_height'],
+                $placement['slot_index']
+            );
         }
+
+        $stmt = $pdo->prepare("UPDATE server_configurations SET rack_position = ? WHERE config_uuid = ?");
+        $stmt->execute([$text, $configUuid]);
     }
 
     /**
@@ -449,6 +446,10 @@ class RackPlacement
                 'changed' => true,
                 'message' => "Rack placement resized to {$newHeight}U"
             ];
+        } catch (PDOException $e) {
+            // The database may have ended the caller's transaction, so carrying on would
+            // write the rest outside one.
+            throw $e;
         } catch (Throwable $e) {
             error_log("RackPlacement::syncHeightFromChassis error: " . $e->getMessage());
             // Never let a placement bookkeeping failure decide a component operation.

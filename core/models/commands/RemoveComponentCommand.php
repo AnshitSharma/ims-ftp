@@ -284,6 +284,16 @@ final class RemoveComponentCommand extends BaseCommand
                     // >1 bound units with no serial: leave $serial null so the
                     // release below hits the ambiguity refusal and this command
                     // fails closed instead of guessing a unit.
+                } elseif ($unitId !== null) {
+                    // A row whose unit was deleted by hand has nothing to give back. Without
+                    // this it could never be taken out of the build.
+                    $unitStmt = $pdo->prepare("SELECT 1 FROM `{$row['inventory_table']}` WHERE ID = ?");
+                    $unitStmt->execute([$unitId]);
+                    if ($unitStmt->fetchColumn() === false) {
+                        $releasable = false;
+                        error_log("Removed {$row['component_type']} from config {$this->configUuid}: "
+                            . "stock record {$row['inventory_table']}#$unitId does not exist, nothing to release");
+                    }
                 }
 
                 if ($releasable) {

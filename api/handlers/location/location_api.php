@@ -555,6 +555,8 @@ function handleLocationUpdate($pdo, $user) {
         }
 
         $values[] = $locationUuid;
+        // One transaction: a new name reaches everything at the site, or nothing changes.
+        $pdo->beginTransaction();
         $stmt = $pdo->prepare("UPDATE locations SET " . implode(', ', $fields)
             . ", updated_at = NOW() WHERE location_uuid = ?");
         $stmt->execute($values);
@@ -564,6 +566,7 @@ function handleLocationUpdate($pdo, $user) {
         if ($renamed) {
             $resynced = locationResyncAfterRename($pdo, $locationUuid);
         }
+        $pdo->commit();
 
         logActivity($pdo, $user['id'], 'Location updated', 'location', null,
             "Updated location: " . $existing['name']);
@@ -573,6 +576,9 @@ function handleLocationUpdate($pdo, $user) {
             'resynced' => $resynced,
         ]);
     } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
         error_log("handleLocationUpdate error: " . $e->getMessage());
         send_json_response(0, 1, 500, "Failed to update location");
     }
@@ -581,6 +587,7 @@ function handleLocationUpdate($pdo, $user) {
 /**
  * After a rename: rewrite the cached name on every rack at this location, then
  * on every server in those racks and every component in those servers.
+ * Runs in the caller's transaction and throws when an update fails.
  */
 function locationResyncAfterRename($pdo, $locationUuid) {
     $totals = ['configs' => 0, 'components' => 0];
@@ -589,40 +596,36 @@ function locationResyncAfterRename($pdo, $locationUuid) {
         return $totals;
     }
 
-    try {
-        $name = LocationResolver::locationName($pdo, $locationUuid);
+    $name = LocationResolver::locationName($pdo, $locationUuid);
 
-        // The rack's own legacy text column.
-        $upd = $pdo->prepare("UPDATE racks SET location = ?, updated_at = NOW() WHERE location_uuid = ?");
-        $upd->execute([$name, $locationUuid]);
+    // The rack's own legacy text column.
+    $upd = $pdo->prepare("UPDATE racks SET location = ?, updated_at = NOW() WHERE location_uuid = ?");
+    $upd->execute([$name, $locationUuid]);
 
-        $stmt = $pdo->prepare("SELECT rack_uuid FROM racks WHERE location_uuid = ?");
-        $stmt->execute([$locationUuid]);
-        foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $rackUuid) {
-            $r = LocationResolver::syncRack($pdo, $rackUuid);
-            $totals['configs']    += $r['configs'];
-            $totals['components'] += $r['components'];
-        }
+    $stmt = $pdo->prepare("SELECT rack_uuid FROM racks WHERE location_uuid = ?");
+    $stmt->execute([$locationUuid]);
+    foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $rackUuid) {
+        $r = LocationResolver::syncRack($pdo, $rackUuid);
+        $totals['configs']    += $r['configs'];
+        $totals['components'] += $r['components'];
+    }
 
-        // What no rack reaches: servers not in a rack (a staging room) and
-        // loose stock on a shelf. Both carry the site's uuid and a copy of its
-        // name, and kept showing the OLD name after a rename. [INV-RENAME]
-        if (SchemaHelper::hasColumn($pdo, 'server_configurations', 'location_uuid')) {
-            $upd = $pdo->prepare("UPDATE server_configurations SET location = ? WHERE location_uuid = ? AND NOT (location <=> ?)");
-            $upd->execute([$name, $locationUuid, $name]);
-            $totals['configs'] += $upd->rowCount();
+    // What no rack reaches: servers not in a rack (a staging room) and
+    // loose stock on a shelf. Both carry the site's uuid and a copy of its
+    // name, and kept showing the OLD name after a rename. [INV-RENAME]
+    if (SchemaHelper::hasColumn($pdo, 'server_configurations', 'location_uuid')) {
+        $upd = $pdo->prepare("UPDATE server_configurations SET location = ? WHERE location_uuid = ? AND NOT (location <=> ?)");
+        $upd->execute([$name, $locationUuid, $name]);
+        $totals['configs'] += $upd->rowCount();
+    }
+    foreach (VALID_COMPONENT_TYPES as $type) {
+        $table = getComponentTableName($type);
+        if (!SchemaHelper::hasColumn($pdo, $table, 'location_uuid')) {
+            continue;
         }
-        foreach (VALID_COMPONENT_TYPES as $type) {
-            $table = getComponentTableName($type);
-            if (!SchemaHelper::hasColumn($pdo, $table, 'location_uuid')) {
-                continue;
-            }
-            $upd = $pdo->prepare("UPDATE `$table` SET Location = ? WHERE location_uuid = ? AND NOT (Location <=> ?)");
-            $upd->execute([$name, $locationUuid, $name]);
-            $totals['components'] += $upd->rowCount();
-        }
-    } catch (Throwable $e) {
-        error_log("locationResyncAfterRename error: " . $e->getMessage());
+        $upd = $pdo->prepare("UPDATE `$table` SET Location = ? WHERE location_uuid = ? AND NOT (Location <=> ?)");
+        $upd->execute([$name, $locationUuid, $name]);
+        $totals['components'] += $upd->rowCount();
     }
 
     return $totals;

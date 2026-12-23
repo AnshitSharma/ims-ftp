@@ -201,8 +201,9 @@ class ServerRelocation
         }
 
         // Nothing to do? Say so rather than writing a movement row that records
-        // no movement.
-        if (self::isSamePlace($from, $locationUuid, $rackUuid, $startU, $enclosureUuid, $slotIndex)) {
+        // no movement. The same place at another height is a correction, not a no-op.
+        if (self::isSamePlace($from, $locationUuid, $rackUuid, $startU, $enclosureUuid, $slotIndex)
+            && ($rackUuid === null || (int)$from['u_height'] === (int)$height)) {
             return $release([
                 'success' => true,
                 'code'    => 200,
