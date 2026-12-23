@@ -16,6 +16,20 @@
  * core/helpers/BaseFunctions.php.
  */
 
+/** Undo a single add that failed, and give its key back so the form can be resent. */
+function undoKeyedAdd($pdo, $userId, $module, $key, $claimState) {
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
+    if ($claimState !== 'none') {
+        try {
+            releaseOperationKey($pdo, $userId, $module, $key);
+        } catch (Throwable $e) {
+            error_log('component add: could not release the key: ' . $e->getMessage());
+        }
+    }
+}
+
 function handleComponentOperations($module, $operation, $user) {
     global $pdo;
 
@@ -336,32 +350,60 @@ function handleComponentOperations($module, $operation, $user) {
             // blocked system columns, and UUID-vs-JSON-spec validation.
             // Do not re-implement that here.
             $componentData = $_POST;
-            unset($componentData['action']);
+            $addKey = trim((string)($componentData['idempotency_key'] ?? ''));
+            unset($componentData['action'], $componentData['idempotency_key']);
 
             if (empty($componentData)) {
                 send_json_response(0, 1, 400, "Component data is required");
             }
 
+            // One click, one unit: a repeat under the same key gets the first answer. The
+            // key is optional, so callers that send none work as before.
+            if (strlen($addKey) > 100) {
+                send_json_response(0, 1, 400, "idempotency_key must be 100 characters or fewer");
+            }
+            $addClaim = claimOperationKey($pdo, $user['id'], $module, 'add', $addKey, $componentData);
+            if ($addClaim['state'] === 'done') {
+                send_json_response(1, 1, 200, ucfirst($module) . " component was already added", $addClaim['response']);
+            }
+            if ($addClaim['state'] === 'changed') {
+                $savedTag = $addClaim['response']['asset_tag'] ?? null;
+                send_json_response(0, 1, 409, "This form was already sent with other values"
+                    . ($savedTag ? " and saved as $savedTag. Edit that unit, or open a new form to add another." : ". Open a new form to add another unit."));
+            }
+            if ($addClaim['state'] === 'busy') {
+                send_json_response(0, 1, 409, "This unit is already being added. Look for it in the list before adding it again.");
+            }
+
             try {
+                // The unit and the key's answer commit together, so there is no moment
+                // when a unit exists and its key does not say so.
+                $pdo->beginTransaction();
                 $result = addComponent($pdo, $module, $componentData, $user['id']);
 
                 if ($result) {
-                    send_json_response(1, 1, 201, ucfirst($module) . " component added successfully", [
+                    $added = [
                         'component_id' => $result['id'],
                         'uuid' => $result['uuid'],
                         // The tag a technician writes on the physical unit — the
                         // caller needs it back, especially when no serial was given.
                         'asset_tag' => $result['asset_tag']
-                    ]);
-                } else {
-                    send_json_response(0, 1, 400, "Failed to add " . $module . " component");
+                    ];
+                    if ($addClaim['state'] !== 'none') {
+                        finishOperationKey($pdo, $user['id'], $module, $addKey, $componentData, 201, $added);
+                    }
+                    $pdo->commit();
+                    send_json_response(1, 1, 201, ucfirst($module) . " component added successfully", $added);
                 }
+                throw new RuntimeException('addComponent returned nothing');
             } catch (InvalidArgumentException $e) {
+                undoKeyedAdd($pdo, $user['id'], $module, $addKey, $addClaim['state']);
                 // Column whitelist / UUID validation rejection — show the
                 // specific reason (it's already our own text, not PDO output).
                 error_log("Validation error adding $module component: " . $e->getMessage());
                 send_json_response(0, 1, 400, $e->getMessage());
             } catch (Exception $e) {
+                undoKeyedAdd($pdo, $user['id'], $module, $addKey, $addClaim['state']);
                 error_log("Error adding $module component: " . $e->getMessage());
                 send_json_response(0, 1, 500, "Failed to add component");
             }
@@ -501,58 +543,31 @@ function handleComponentOperations($module, $operation, $user) {
             // code reaches production before a hand-run seeder does, so the table's
             // absence must mean "as before", never a 500.
             $idempotencyKey = trim((string)($_POST['idempotency_key'] ?? ''));
-            $keyClaimed = false;
-
-            if ($idempotencyKey !== '' && SchemaHelper::hasTable($pdo, 'bulk_operation_keys')) {
-                if (strlen($idempotencyKey) > 100) {
-                    send_json_response(0, 1, 400, "idempotency_key must be 100 characters or fewer");
-                }
-
-                // SCOPED PER USER AND MODULE. An idempotency_key is a string the
-                // CLIENT picks, so two clients can pick the same one. Keyed on the
-                // string alone, the second caller would lose this race and be
-                // replayed the FIRST caller's response — another user's component
-                // ids, uuids and asset tags. The claim, the lookup and the receipt
-                // below therefore all name (user_id, module, key), which is also the
-                // table's PRIMARY KEY, so a cross-user collision is not a collision.
-                $claim = $pdo->prepare(
-                    "INSERT IGNORE INTO bulk_operation_keys
-                         (user_id, module, idempotency_key, operation)
-                     VALUES (?, ?, ?, 'bulk-add')"
-                );
-                $claim->execute([$user['id'], $module, $idempotencyKey]);
-
-                if ($claim->rowCount() === 0) {
-                    // THIS caller already owns this key on this module.
-                    $prior = $pdo->prepare(
-                        "SELECT http_code, response_json FROM bulk_operation_keys
-                          WHERE user_id = ? AND module = ? AND idempotency_key = ?"
-                    );
-                    $prior->execute([$user['id'], $module, $idempotencyKey]);
-                    $row = $prior->fetch(PDO::FETCH_ASSOC);
-
-                    if ($row && $row['response_json'] !== null) {
-                        $replay = json_decode($row['response_json'], true);
-                        // success follows the stored outcome: replaying an
-                        // all-refused batch (400) must not read as success.
-                        send_json_response((int)$row['http_code'] < 400 ? 1 : 0, 1, (int)$row['http_code'],
-                            ucfirst($module) . " bulk add: replayed, this request was already processed",
-                            is_array($replay) ? $replay : []);
-                    }
-
-                    // Claimed but not finished: the first attempt may still be in
-                    // flight. Running again is exactly what the key exists to
-                    // prevent, so refuse rather than guess.
-                    send_json_response(0, 1, 409,
-                        "A bulk add with this idempotency_key is already in progress");
-                }
-
-                $keyClaimed = true;
+            if (strlen($idempotencyKey) > 100) {
+                send_json_response(0, 1, 400, "idempotency_key must be 100 characters or fewer");
             }
+            // Scoped per user and module: two clients can pick the same string, and the
+            // second must not be sent the first one's units.
+            $claim = claimOperationKey($pdo, $user['id'], $module, 'bulk-add', $idempotencyKey, $items);
+            if ($claim['state'] === 'done') {
+                // success follows the stored outcome: replaying an all-refused batch
+                // (400) must not read as success.
+                send_json_response($claim['http_code'] < 400 ? 1 : 0, 1, $claim['http_code'],
+                    ucfirst($module) . " bulk add: replayed, this request was already processed", $claim['response']);
+            }
+            if ($claim['state'] === 'changed') {
+                send_json_response(0, 1, 409, "This idempotency_key was already used for other units");
+            }
+            if ($claim['state'] === 'busy') {
+                send_json_response(0, 1, 409, "A bulk add with this idempotency_key is already in progress. "
+                    . "If it stopped, send it again after " . OPERATION_KEY_STALE_MINUTES . " minutes: units already added are not added twice.");
+            }
+            $keyClaimed = $claim['state'] !== 'none';
 
-            $results = [];
-            $succeeded = 0;
-            foreach (array_values($items) as $i => $itemData) {
+            // After a stop half way, the items already answered keep their answer.
+            $results = array_values($claim['results'] ?? []);
+            $succeeded = count(array_filter($results, static function ($r) { return !empty($r['success']); }));
+            foreach (array_slice(array_values($items), count($results), null, true) as $i => $itemData) {
                 $entry = ['index' => $i, 'success' => false];
                 if (!is_array($itemData) || empty($itemData)) {
                     $entry['error'] = "Item must be a non-empty object";
@@ -561,19 +576,29 @@ function handleComponentOperations($module, $operation, $user) {
                 }
                 unset($itemData['action']);
                 try {
+                    // The unit and the note that it is done commit together.
+                    $pdo->beginTransaction();
                     $result = addComponent($pdo, $module, $itemData, $user['id']);
                     if ($result) {
                         $entry['success'] = true;
                         $entry['component_id'] = $result['id'];
                         $entry['uuid'] = $result['uuid'];
                         $entry['asset_tag'] = $result['asset_tag'];
+                        if ($keyClaimed) {
+                            noteOperationProgress($pdo, $user['id'], $module, $idempotencyKey, $items, array_merge($results, [$entry]));
+                        }
+                        $pdo->commit();
                         $succeeded++;
                     } else {
+                        $pdo->rollBack();
                         $entry['error'] = "Failed to add component";
                     }
                 } catch (InvalidArgumentException $e) {
-                    $entry['error'] = $e->getMessage();
+                    if ($pdo->inTransaction()) { $pdo->rollBack(); }
+                    $entry = ['index' => $i, 'success' => false, 'error' => $e->getMessage()];
                 } catch (Exception $e) {
+                    if ($pdo->inTransaction()) { $pdo->rollBack(); }
+                    $entry = ['index' => $i, 'success' => false];
                     error_log("Error bulk-adding $module component (index $i): " . $e->getMessage());
                     $entry['error'] = "Failed to add component";
                 }
@@ -593,17 +618,10 @@ function handleComponentOperations($module, $operation, $user) {
             // I.4: record the outcome against the claim, so a retry replays this
             // answer instead of adding the rows again. Best-effort — the rows are
             // already committed, and failing to write the receipt must not turn a
-            // successful bulk add into an error. The worst case is the key stays
-            // unfinished and a retry gets the 409, which is still safe.
+            // successful bulk add into an error. The progress note still names them.
             if ($keyClaimed) {
                 try {
-                    $done = $pdo->prepare(
-                        "UPDATE bulk_operation_keys
-                            SET http_code = ?, response_json = ?, completed_at = NOW()
-                          WHERE user_id = ? AND module = ? AND idempotency_key = ?"
-                    );
-                    $done->execute([$code, json_encode($payload),
-                                    $user['id'], $module, $idempotencyKey]);
+                    finishOperationKey($pdo, $user['id'], $module, $idempotencyKey, $items, $code, $payload);
                 } catch (Throwable $e) {
                     error_log("bulk-add: could not record idempotency result: " . $e->getMessage());
                 }

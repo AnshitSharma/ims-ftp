@@ -142,8 +142,7 @@ final class TransitionStatusCommand extends BaseCommand
             throw new CommandFailed(
                 'virtual_config_prohibited',
                 "A virtual configuration cannot become '{$this->toStatus}' — that state means real hardware is "
-                . 'installed, and this build reserves none. It has to be converted into a real configuration '
-                . 'first — ask an administrator to import it.',
+                . 'installed, and this build reserves none. Create a real server and add the parts there.',
                 409
             );
         }

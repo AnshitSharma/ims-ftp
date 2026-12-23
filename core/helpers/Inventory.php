@@ -1563,3 +1563,81 @@ function deleteComponent($pdo, $type, $id, $userId) {
         throw $e;
     }
 }
+
+/** Minutes after which a claimed key with no answer counts as stopped half way. */
+const OPERATION_KEY_STALE_MINUTES = 10;
+
+/**
+ * Claim an idempotency key for one add, so the same click sent twice adds once.
+ *
+ * A key names one request of one user on one module. While the request runs its row
+ * keeps a progress note; completed_at is set with the answer. A key whose request
+ * stopped half way can be picked up again after OPERATION_KEY_STALE_MINUTES, and the
+ * note says what was already done.
+ *
+ * @param mixed $request what was asked, to tell a repeat from a different request
+ * @return array{state:string, results?:array, http_code?:int, response?:array}
+ *         state: 'none' (no key or no table: run as before), 'claimed' (run it),
+ *         'resumed' (run what is not in results), 'done' (send response again),
+ *         'busy' (still running), 'changed' (the key was used for something else)
+ */
+function claimOperationKey($pdo, $userId, $module, $operation, $key, $request) {
+    if ($key === '' || !SchemaHelper::hasTable($pdo, 'bulk_operation_keys')) {
+        return ['state' => 'none'];
+    }
+    $hash = md5(json_encode($request));
+    $row = [$userId, $module, $key];
+    $claim = $pdo->prepare('INSERT IGNORE INTO bulk_operation_keys
+        (user_id, module, idempotency_key, operation, response_json) VALUES (?, ?, ?, ?, ?)');
+    $claim->execute(array_merge($row, [$operation, json_encode(['_request' => $hash, 'results' => []])]));
+    if ($claim->rowCount() > 0) {
+        return ['state' => 'claimed'];
+    }
+
+    $prior = $pdo->prepare('SELECT http_code, response_json, created_at, completed_at FROM bulk_operation_keys
+        WHERE user_id = ? AND module = ? AND idempotency_key = ?');
+    $prior->execute($row);
+    $prior = $prior->fetch(PDO::FETCH_ASSOC) ?: [];
+    $stored = json_decode((string)($prior['response_json'] ?? ''), true);
+    $stored = is_array($stored) ? $stored : [];
+    // Keys from before 2026-12-24 hold no hash and are not compared.
+    if (isset($stored['_request']) && $stored['_request'] !== $hash) {
+        return ['state' => 'changed', 'response' => $stored];
+    }
+    unset($stored['_request']);
+    if (!empty($prior['completed_at'])) {
+        return ['state' => 'done', 'http_code' => (int)$prior['http_code'], 'response' => $stored];
+    }
+
+    // The database's clock on both sides, and the old value in the WHERE: of two
+    // retries only one takes the key over.
+    $now = (string)$pdo->query('SELECT CURRENT_TIMESTAMP')->fetchColumn();
+    if (strtotime($now) - strtotime((string)($prior['created_at'] ?? $now)) < OPERATION_KEY_STALE_MINUTES * 60) {
+        return ['state' => 'busy'];
+    }
+    $take = $pdo->prepare('UPDATE bulk_operation_keys SET created_at = ?
+        WHERE user_id = ? AND module = ? AND idempotency_key = ? AND created_at = ? AND completed_at IS NULL');
+    $take->execute(array_merge([$now], $row, [$prior['created_at']]));
+    return $take->rowCount() > 0 ? ['state' => 'resumed', 'results' => $stored['results'] ?? []] : ['state' => 'busy'];
+}
+
+/** Note what a claimed request has done so far. Call it in the transaction that did it. */
+function noteOperationProgress($pdo, $userId, $module, $key, $request, array $results) {
+    $pdo->prepare('UPDATE bulk_operation_keys SET response_json = ?
+        WHERE user_id = ? AND module = ? AND idempotency_key = ?')
+        ->execute([json_encode(['_request' => md5(json_encode($request)), 'results' => $results]), $userId, $module, $key]);
+}
+
+/** Store the answer of a claimed request, to be sent again to a repeat. */
+function finishOperationKey($pdo, $userId, $module, $key, $request, $httpCode, array $response) {
+    $pdo->prepare('UPDATE bulk_operation_keys SET http_code = ?, response_json = ?, completed_at = CURRENT_TIMESTAMP
+        WHERE user_id = ? AND module = ? AND idempotency_key = ?')
+        ->execute([$httpCode, json_encode(['_request' => md5(json_encode($request))] + $response), $userId, $module, $key]);
+}
+
+/** Give a key back when its request changed nothing, so it can be corrected and resent. */
+function releaseOperationKey($pdo, $userId, $module, $key) {
+    $pdo->prepare('DELETE FROM bulk_operation_keys
+        WHERE user_id = ? AND module = ? AND idempotency_key = ? AND completed_at IS NULL')
+        ->execute([$userId, $module, $key]);
+}

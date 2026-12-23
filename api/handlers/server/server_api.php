@@ -2164,13 +2164,14 @@ function specDisplayName(array $spec) {
  */
 function sortComponentsForInstall(array $components) {
     static $order = [
-        'motherboard', 'chassis', 'cpu', 'ram', 'storage', 'caddy',
+        'motherboard', 'chassis', 'cpu', 'ram',
         // risercard BEFORE the cards that sit on it: four platform boards
         // (HPE DL360 Gen9, DL380 Gen10, DL325 Gen10 Plus v2, Dell R630) declare
         // only expansion_slots.riser_slots and no pcie_slots at all, so on those
         // platforms every card is refused for want of a PCIe slot that only an
-        // installed riser can provide.
-        'risercard', 'nic', 'hbacard', 'pciecard',
+        // installed riser can provide. PCIe cards BEFORE storage: on a board without
+        // M.2 slots the adapter card holds the M.2 drives, which are refused without it.
+        'risercard', 'pciecard', 'storage', 'caddy', 'nic', 'hbacard',
         // sfp last: it needs its parent NIC to already be in the configuration.
         'sfp',
     ];
@@ -2242,6 +2243,31 @@ function handleImportVirtual($serverBuilder, $user) {
         if (!$components || empty($components)) {
             send_json_response(0, 1, 400, "Virtual configuration has no components to import");
         }
+
+        // Boards and chassis are normally stocked inside a compute platform's box, not
+        // on their own. Starting without them left a real server with no board and the
+        // rest of the parts added unchecked, so refuse before anything is created.
+        $notLoose = [];
+        foreach ($components as $component) {
+            if (in_array($component['component_type'], ['motherboard', 'chassis'], true)
+                && !$serverBuilder->findAvailableComponent($component['component_type'], $component['uuid'])) {
+                $notLoose[] = $component['component_type'];
+            }
+        }
+        if ($notLoose) {
+            $platformName = trim((string)$virtualConfig->get('platform_name'));
+            send_json_response(0, 1, 409, 'The ' . implode(' and ', array_unique($notLoose)) . ' of this build '
+                . (count(array_unique($notLoose)) > 1 ? 'are' : 'is') . ' not in stock separately. Create the server, install '
+                . ($platformName !== '' ? $platformName : 'its compute platform') . ' on it, then add the other parts.',
+                ['error_type' => 'platform_needed', 'platform_version_uuid' => $virtualConfig->get('platform_version_uuid') ?: null]);
+        }
+
+        // SFP modules sit in a port of a card the new build does not have yet, so they are
+        // not copied. Said in the answer, not dropped.
+        $sfpStmt = $pdo->prepare("SELECT spec_uuid FROM config_components
+            WHERE config_uuid = ? AND component_type = 'sfp' AND removed_at IS NULL ORDER BY id");
+        $sfpStmt->execute([$virtualConfigUuid]);
+        $skippedSfps = $sfpStmt->fetchAll(PDO::FETCH_COLUMN);
 
         // Step 3: Create the real configuration through the one creation path.
         //
@@ -2325,17 +2351,18 @@ function handleImportVirtual($serverBuilder, $user) {
                     'quantity' => $component['quantity'] ?? 1,
                 ];
 
-                // Add slot_position for PCIe cards if present
-                if (isset($component['slot_position'])) {
+                // Add slot_position for PCIe cards if present. A slot behind a riser is named
+                // after that riser's row in the OTHER build, so it is planned again here.
+                if (isset($component['slot_position'])
+                    && !preg_match('/^riser_.+_pcie_/i', (string)$component['slot_position'])) {
                     $options['slot_position'] = $component['slot_position'];
                 }
 
                 // BaseCommand uses the nestable ownTransaction pattern: inside this
                 // handler's outer transaction it neither begins nor rolls back, so a
-                // CommandFailed propagates here without destroying the import, and
-                // the per-component "collect a warning and carry on" behaviour is
-                // preserved exactly. The command also evaluates before it applies,
-                // so a blocked component fails with no partial write.
+                // CommandFailed propagates here without destroying the import. Some
+                // refusals come after the command has written its row, so each unit has
+                // its own savepoint: a refused unit leaves nothing behind.
                 //
                 // A command adds exactly ONE unit, so an import entry carrying
                 // quantity N maps to N sequential dispatches, the same way
@@ -2346,6 +2373,7 @@ function handleImportVirtual($serverBuilder, $user) {
                 $boundSerials = [];
                 try {
                     for ($unit = 0; $unit < $importQuantity; $unit++) {
+                        $pdo->exec('SAVEPOINT import_unit');
                         $importCommand = new AddComponentCommand(
                             $pdo,
                             $realConfigUuid,
@@ -2362,10 +2390,12 @@ function handleImportVirtual($serverBuilder, $user) {
                     }
                     $addResult = ['success' => true];
                 } catch (CommandFailed $importFailure) {
+                    $pdo->exec('ROLLBACK TO SAVEPOINT import_unit');
                     $addResult = ['success' => false, 'message' => $importFailure->getMessage()];
                 }
 
-                if ($addResult['success']) {
+                // Units bound before a refusal are in the build and stay in it.
+                if ($addResult['success'] || $boundSerials) {
                     $importedComponents[] = [
                         'component_type' => $componentType,
                         'uuid' => $uuid,
@@ -2375,7 +2405,8 @@ function handleImportVirtual($serverBuilder, $user) {
                         'serial_numbers' => $boundSerials,
                         'status' => 'imported'
                     ];
-                } else {
+                }
+                if (!$addResult['success']) {
                     // Add component failed due to compatibility or other reasons
                     $warnings[] = [
                         'component_type' => $componentType,
@@ -2397,14 +2428,23 @@ function handleImportVirtual($serverBuilder, $user) {
 
         $pdo->commit();
 
+        foreach ($skippedSfps as $sfpUuid) {
+            $warnings[] = [
+                'component_type' => 'sfp',
+                'uuid' => $sfpUuid,
+                'reason' => 'not_copied',
+                'details' => 'SFP modules are not copied. Add this one into a port of the new server.'
+            ];
+        }
+
         // Step 5: Prepare summary
-        $totalComponents = count($components);
+        $totalComponents = count($components) + count($skippedSfps);
         $importedCount = count($importedComponents);
         $missingCount = count($warnings);
 
         $message = "Virtual configuration imported successfully";
         if ($missingCount > 0) {
-            $message .= " with $missingCount component(s) unavailable";
+            $message .= ", but $missingCount component(s) were not added";
         }
 
         send_json_response(1, 1, 200, $message, [
@@ -2450,10 +2490,9 @@ function handleFinalizeConfiguration($serverBuilder, $user) {
 
         // Block finalization of virtual configs
         if ($config->get('is_virtual')) {
-            // Names the outcome, not the API action: `server-import-virtual` exists and is
-            // permission-mapped, but no screen in the UI sends it, so telling an operator to
-            // "use" it pointed them at something they cannot reach. (Audit 2026-09-21.)
-            send_json_response(0, 1, 400, "This is a virtual/test configuration and cannot be finalized. It has to be converted into a real configuration first — ask an administrator to import it.");
+            // No screen converts a test build (server-import-virtual is API only), so the
+            // message says what the person can do.
+            send_json_response(0, 1, 400, "This is a test build: it holds no real parts, so it cannot be finalized. Create a real server and add the parts there.");
         }
 
         // Check permissions
@@ -3739,6 +3778,15 @@ function handleSetPlatform($serverBuilder, $user) {
             }
         }
 
+        // The platform is in, but a card that ships with it may not be: say which and why.
+        $warnings = [];
+        foreach ($includedResults as $includedType => $includedResult) {
+            if ($includedResult !== null && empty($includedResult['success'])) {
+                $warnings[] = 'The included ' . ($includedType === 'nic' ? 'network card' : 'storage controller')
+                    . ' was not added: ' . ($includedResult['message'] ?? 'no reason given');
+            }
+        }
+
         $nicResult = $includedResults['nic'];
         $controllerResult = $includedResults['hbacard'];
 
@@ -3757,6 +3805,7 @@ function handleSetPlatform($serverBuilder, $user) {
             'asset_tag'             => $unit['AssetTag'],
             'onboard_nics_attached' => $onboard['count'] ?? 0,
             'components_released'   => $releasedCount,
+            'warnings'              => $warnings,
             'included_nic_installed' => $nicResult === null ? null : (bool)($nicResult['success'] ?? false),
             'included_storage_controller_installed' => $controllerResult === null ? null : (bool)($controllerResult['success'] ?? false)
         ]);
