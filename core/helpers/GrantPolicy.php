@@ -27,8 +27,18 @@ final class GrantPolicy
         'admin' => ['super_admin', 'admin'],
     ];
 
+    /** Refuse with a 403 and leave a row in the activity log saying who tried what. */
+    private static function refuse($pdo, array $actor, $objectType, $objectId, $message)
+    {
+        logActivity($pdo, $actor['id'], 'access_refused', $objectType, $objectId, $message);
+        send_json_response(0, 1, 403, $message);
+    }
+
     /**
      * May $actor grant or revoke role $roleId?
+     *
+     * Any other role may be given only by someone who holds everything it grants;
+     * taking one away needs no more than the endpoint's own permission.
      *
      * super_admin is grantable only by a super_admin; admin only by an admin or
      * a super_admin. Without this, users.create plus a role_id was a complete
@@ -47,7 +57,13 @@ final class GrantPolicy
 
         $allowedHolders = self::RESTRICTED_ROLES[$role['name']] ?? null;
         if ($allowedHolders === null) {
-            return; // not a privileged role -- the endpoint's own permission check governs
+            if ($verb === 'assign') {
+                $stmt = $pdo->prepare("SELECT p.id FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id
+                                       WHERE rp.role_id = ? AND rp.granted = 1");
+                $stmt->execute([$roleId]);
+                self::assertMayGrantPermissions($pdo, $actor, array_fill_keys($stmt->fetchAll(PDO::FETCH_COLUMN), true));
+            }
+            return;
         }
 
         foreach ($allowedHolders as $holder) {
@@ -56,8 +72,7 @@ final class GrantPolicy
             }
         }
 
-        send_json_response(0, 1, 403,
-            "You cannot $verb the {$role['name']} role");
+        self::refuse($pdo, $actor, 'role', $role['id'], "You cannot $verb the {$role['name']} role");
     }
 
     /**
@@ -96,8 +111,7 @@ final class GrantPolicy
                     return;
                 }
             }
-            send_json_response(0, 1, 403,
-                "You cannot modify a $protectedRole account");
+            self::refuse($pdo, $actor, 'user', $targetUserId, "You cannot modify a $protectedRole account");
         }
     }
 
@@ -170,7 +184,7 @@ final class GrantPolicy
 
         if (!empty($missing)) {
             sort($missing);
-            send_json_response(0, 1, 403,
+            self::refuse($pdo, $actor, 'permission', null,
                 "You cannot grant permissions you do not hold yourself: " . implode(', ', $missing));
         }
     }

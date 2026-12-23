@@ -41,9 +41,27 @@ function handleACLOperations($operation, $user) {
                 send_json_response(0, 1, 400, "User ID and permission are required");
             }
 
+            if (!ctype_digit((string)$targetUserId)) {
+                send_json_response(0, 1, 400, "User ID must be a whole number");
+            }
+            $targetUserId = (int)$targetUserId;
+
+            // Same two rules as everywhere else: not on a more senior account, and not
+            // a permission the actor does not hold.
+            $stmt = $pdo->prepare("SELECT id FROM permissions WHERE name = ?");
+            $stmt->execute([$permission]);
+            $permissionId = (int)$stmt->fetchColumn();
+            if (!$permissionId) {
+                send_json_response(0, 1, 400, "Failed to assign permission");
+            }
+            requireGrantPolicy();
+            GrantPolicy::assertMayEditUser($pdo, $user, $targetUserId, []);
+            GrantPolicy::assertMayGrantPermissions($pdo, $user, [$permissionId => true]);
+
             $success = assignPermissionToUser($pdo, $targetUserId, $permission);
 
             if ($success) {
+                logActivity($pdo, $user['id'], 'assign_permission', 'user', $targetUserId, "Assigned permission: $permission");
                 send_json_response(1, 1, 200, "Permission assigned successfully");
             } else {
                 send_json_response(0, 1, 400, "Failed to assign permission");

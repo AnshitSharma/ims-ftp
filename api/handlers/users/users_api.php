@@ -29,6 +29,17 @@ function assertUserPasswordPolicy($password) {
     }
 }
 
+/**
+ * A user ID from the request as an int. The database reads '20.0' as user 20 and a text
+ * comparison does not, so anything but plain digits is refused.
+ */
+function requireUserId($value) {
+    if (!is_scalar($value) || !ctype_digit((string)$value)) {
+        send_json_response(0, 1, 400, "User ID must be a whole number");
+    }
+    return (int)$value;
+}
+
 function handleUserOperations($operation, $user) {
     global $pdo;
 
@@ -162,6 +173,8 @@ function handleUserOperations($operation, $user) {
                 send_json_response(0, 1, 400, "User ID and at least one field to update are required");
             }
 
+            $targetUserId = requireUserId($targetUserId);
+
             // Protected-target policy (F-15). users.edit alone used to be enough to
             // rewrite ANY account's email -- which hands over its password-reset
             // channel -- or flip its status.
@@ -196,9 +209,16 @@ function handleUserOperations($operation, $user) {
                 send_json_response(0, 1, 400, "User ID is required");
             }
 
-            if ($targetUserId == $user['id']) {
+            $targetUserId = requireUserId($targetUserId);
+
+            if ($targetUserId === (int)$user['id']) {
                 send_json_response(0, 1, 400, "Cannot delete your own account");
             }
+
+            // Same target rule as an edit. Only a super_admin passes it for a super_admin,
+            // and never on their own account, so one always remains.
+            requireGrantPolicy();
+            GrantPolicy::assertMayEditUser($pdo, $user, $targetUserId, []);
 
             // deleteUser() reports WHICH outcome happened: a clean delete, or a
             // retire when audit rows (Requests, request history) reference the
@@ -254,7 +274,8 @@ function handleUserOperations($operation, $user) {
             if ($adminPassword === '') {
                 send_json_response(0, 1, 400, "Confirm the change with your own password");
             }
-            if ((string)$targetUserId === (string)$user['id']) {
+            $targetUserId = requireUserId($targetUserId);
+            if ($targetUserId === (int)$user['id']) {
                 send_json_response(0, 1, 400, "Use Change Password in the account menu to change your own password");
             }
             if ($confirmPassword !== '' && $newPassword !== $confirmPassword) {
@@ -265,6 +286,10 @@ function handleUserOperations($operation, $user) {
             if (!$targetUser) {
                 send_json_response(0, 1, 404, "User not found");
             }
+
+            // Setting a password is taking over the account, so rank decides here too.
+            requireGrantPolicy();
+            GrantPolicy::assertMayEditUser($pdo, $user, $targetUserId, []);
 
             // B.5 (audit §12.7): every other password-bearing operation is throttled
             // in auth_api.php; this one was not, so an attacker holding a stolen

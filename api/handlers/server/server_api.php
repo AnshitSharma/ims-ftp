@@ -2489,7 +2489,10 @@ function handleDeleteConfiguration($serverBuilder, $user) {
         }
         
         // Check permissions
-        if (!userCanActOnConfig($pdo, $config, $user['id'], 'server.delete', false)) {
+        // Someone else's build: server.delete got the caller this far and covers their own only.
+        // Deleting is not a smaller thing than editing, so it needs that right as well.
+        if (!userCanActOnConfig($pdo, $config, $user['id'], 'server.delete_all', false)
+            || !userCanActOnConfig($pdo, $config, $user['id'], 'server.edit_all', false)) {
             send_json_response(0, 1, 403, "Insufficient permissions to delete this configuration");
         }
         

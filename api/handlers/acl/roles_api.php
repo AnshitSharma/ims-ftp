@@ -243,6 +243,7 @@ switch ($operation) {
             
             // Prevent modification of super_admin role by non-super-admins
             if ($role['name'] === 'super_admin' && !$acl->hasRole($user['id'], ['super_admin'])) {
+                logActivity($pdo, $user['id'], 'access_refused', 'role', $roleId, "Only super administrators can modify super admin role");
                 send_json_response(0, 1, 403, "Only super administrators can modify super admin role");
             }
 
