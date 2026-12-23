@@ -75,18 +75,11 @@ class RecordingStatement
         return $this->claims;
     }
 
-    /** The row lock: the unit exists. */
-    #[\ReturnTypeWillChange]
-    public function fetchColumn($column = 0)
-    {
-        return 1;
-    }
-
-    /** The rack placement lookup: nothing is racked. */
+    /** The row lock finds the unit; the rack placement lookup finds nothing. */
     #[\ReturnTypeWillChange]
     public function fetch($mode = null)
     {
-        return false;
+        return stripos($this->sql, 'FOR UPDATE') !== false ? ['ID' => 243, 'AssetTag' => 'BDC-RAM-000243'] : false;
     }
 }
 

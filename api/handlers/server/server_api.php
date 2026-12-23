@@ -1136,10 +1136,6 @@ function handleAddComponent($serverBuilder, $user) {
                 $responseData['warnings'] = array_values(array_unique($validationWarnings));
             }
 
-            // Log the component addition
-            logActivity($pdo, $user['id'], 'Component added', 'server', $config->get('id'),
-                "Added $componentType ($componentUuid) to server config $configUuid");
-
             send_json_response(1, 1, 200, "Component added successfully", $responseData);
         }
 
@@ -1250,10 +1246,6 @@ function handleRemoveComponent($serverBuilder, $user) {
         }
 
         if ($result['success']) {
-            // Log the component removal
-            logActivity($pdo, $user['id'], 'Component removed', 'server', $config->get('id'),
-                "Removed $componentType ($componentUuid) from server config $configUuid");
-
             $successData = [
                 'component_removed' => [
                     'type' => $componentType,
@@ -2510,7 +2502,7 @@ function handleDeleteConfiguration($serverBuilder, $user) {
         // gates above already ran.
         $force = filter_var($_POST['force'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
-        $result = $serverBuilder->deleteConfiguration($configUuid, $force);
+        $result = $serverBuilder->deleteConfiguration($configUuid, $force, $user['id']);
 
         if ($result['success']) {
             $releasedCount = $result['components_released'] ?? 0;
@@ -3465,7 +3457,7 @@ function handleSetPlatform($serverBuilder, $user) {
 
         $releasedCount = 0;
         if ($installed['total'] > 0) {
-            $releasedCount = $serverBuilder->clearConfigurationComponents($configUuid);
+            $releasedCount = $serverBuilder->clearConfigurationComponents($configUuid, $user['id']);
         }
 
         if ($benchBuild) {
@@ -3819,7 +3811,7 @@ function handleRemovePlatform($serverBuilder, $user) {
         // clearConfigurationComponents releases serverplatforminventory too, so the box
         // goes back on the shelf by the same ServerUUID-driven statement as everything
         // else -- one release path, not two.
-        $releasedCount = $serverBuilder->clearConfigurationComponents($configUuid);
+        $releasedCount = $serverBuilder->clearConfigurationComponents($configUuid, $user['id']);
 
         $stmt = $pdo->prepare("
             UPDATE server_configurations

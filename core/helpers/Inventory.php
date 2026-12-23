@@ -1113,6 +1113,10 @@ function addComponent($pdo, $type, $data, $userId) {
             $tagStmt = $pdo->prepare("UPDATE `$tableName` SET AssetTag = ? WHERE ID = ?");
             $tagStmt->execute([$assetTag, $newId]);
 
+            $unit = ['ID' => $newId, 'AssetTag' => $assetTag] + $safeData;
+            recordActivity($pdo, $userId, 'Component created', $type, $newId,
+                'Added ' . stockUnitLabel($type, $unit) . ' to stock' . stockUnitPlace($unit), null, $unit);
+
             if ($ownsTransaction) {
                 $pdo->commit();
             }
@@ -1248,6 +1252,8 @@ function updateComponent($pdo, $type, $id, $data, $userId) {
             $stmt = $pdo->prepare($sql);
             $ok = $stmt->execute($values);
 
+            recordStockEdit($pdo, $userId, $type, $existing, $safeData);
+
             if ($ownsTransaction) {
                 $pdo->commit();
             }
@@ -1269,6 +1275,55 @@ function updateComponent($pdo, $type, $id, $data, $userId) {
     } catch (Exception $e) {
         error_log("Error updating $type component: " . $e->getMessage());
         throw $e;
+    }
+}
+
+/** " at Noida, Shelf B3", or '' when the row names no place. */
+function stockUnitPlace(array $row) {
+    $place = array_filter([trim((string)($row['Location'] ?? '')), trim((string)($row['StoreLocation'] ?? ''))], 'strlen');
+    return $place ? ' at ' . implode(', ', $place) : '';
+}
+
+/**
+ * Record what an edit changed: one activity row with the old and new values, and a movement row
+ * when a loose unit's site or shelf changed. A save that changes nothing records nothing.
+ * Throws, so the edit and its record share a transaction.
+ */
+function recordStockEdit($pdo, $userId, $type, array $existing, array $safeData) {
+    $old = [];
+    $new = [];
+    foreach ($safeData as $col => $value) {
+        if ((string)($existing[$col] ?? '') !== (string)$value) {
+            $old[$col] = $existing[$col] ?? null;
+            $new[$col] = $value;
+        }
+    }
+
+    // status_v2 and location_uuid travel with Status and Location, which say it in words.
+    $say = function ($col, $value) {
+        if ($col === 'Status') {
+            return [0 => 'Failed', 1 => 'Available', 2 => 'In use'][(int)$value] ?? $value;
+        }
+        $value = trim((string)$value);
+        return $value === '' ? 'blank' : (mb_strlen($value) > 60 ? mb_substr($value, 0, 57) . '...' : $value);
+    };
+    $parts = [];
+    foreach ($new as $col => $value) {
+        if ($col !== 'status_v2' && !($col === 'location_uuid' && array_key_exists('Location', $new))) {
+            $parts[] = "$col: " . $say($col, $old[$col]) . ' -> ' . $say($col, $value);
+        }
+    }
+    if (!$parts) {
+        return;
+    }
+
+    recordActivity($pdo, $userId, 'Component updated', $type, (int)$existing['ID'],
+        stockUnitLabel($type, $existing) . '. ' . implode('; ', $parts), $old, $new);
+
+    // An installed unit's address follows its server, whose own moves are recorded.
+    if (empty($existing['ServerUUID']) && array_intersect(['location_uuid', 'Location', 'StoreLocation'], array_keys($new))) {
+        require_once __DIR__ . '/../models/location/ComponentRelocation.php';
+        ComponentRelocation::recordEdit($pdo, $type, $existing, $new, $userId);
     }
 }
 
@@ -1404,9 +1459,10 @@ function deleteComponent($pdo, $type, $id, $userId) {
     }
 
     try {
-        $lock = $pdo->prepare("SELECT ID FROM $tableName WHERE ID = ? FOR UPDATE");
+        $lock = $pdo->prepare("SELECT * FROM $tableName WHERE ID = ? FOR UPDATE");
         $lock->execute([$id]);
-        if ($lock->fetchColumn() === false) {
+        $unit = $lock->fetch(PDO::FETCH_ASSOC);
+        if (!$unit) {
             if ($ownsTransaction) {
                 $pdo->commit();
             }
@@ -1460,6 +1516,10 @@ function deleteComponent($pdo, $type, $id, $userId) {
 
         $stmt = $pdo->prepare("DELETE FROM $tableName WHERE ID = ?");
         $ok = $stmt->execute([$id]);
+
+        // The row is gone, so its last values go into the log.
+        recordActivity($pdo, $userId, 'Component deleted', $type, $id,
+            'Deleted ' . stockUnitLabel($type, $unit) . ' from stock' . stockUnitPlace($unit), $unit);
 
         if ($ownsTransaction) {
             $pdo->commit();

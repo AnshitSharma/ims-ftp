@@ -176,6 +176,8 @@ class ConfigComponentRepository
         $this->bumpRevision($configUuid, 'add', [
             'component_id'   => $id,
             'component_type' => $componentType,
+            'inventory_table' => $inventoryTable,
+            'inventory_id'   => $inventoryId,
         ], $actor);
 
         return $id;
@@ -280,7 +282,7 @@ class ConfigComponentRepository
         $this->requireTransaction('tombstone');
 
         $current = $this->pdo->prepare(
-            'SELECT config_uuid, component_type FROM config_components WHERE id = ?'
+            'SELECT config_uuid, component_type, inventory_table, inventory_id FROM config_components WHERE id = ?'
         );
         $current->execute([$id]);
         $row = $current->fetch(PDO::FETCH_ASSOC);
@@ -294,6 +296,8 @@ class ConfigComponentRepository
         $this->bumpRevision($row['config_uuid'], 'remove', [
             'component_id'   => $id,
             'component_type' => $row['component_type'],
+            'inventory_table' => $row['inventory_table'],
+            'inventory_id'   => $row['inventory_id'],
         ], $actor);
     }
 

@@ -641,7 +641,7 @@ class ServerRelocation
      * Guarded by a table probe: the move itself is the important part, and until
      * the seeder is run by hand it simply records nothing.
      */
-    private static function recordMovement($pdo, $configUuid, array $from, array $to, $componentsMoved, $reason, $ticketId, $userId)
+    public static function recordMovement($pdo, $configUuid, array $from, array $to, $componentsMoved, $reason, $ticketId, $userId)
     {
         if (!SchemaHelper::hasTable($pdo, 'server_movements')) {
             return;

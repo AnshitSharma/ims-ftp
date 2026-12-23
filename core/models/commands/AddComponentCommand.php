@@ -384,6 +384,10 @@ final class AddComponentCommand extends BaseCommand
             'parent_id' => $this->resolvedParentId,
             'slot_ref' => $this->plannedSlotRef,
         ], $this->actor);
+        recordServerPart($pdo, $this->actor, 'Component added', $this->configUuid, [
+            'component_type' => $this->componentType, 'spec_uuid' => $this->componentUuid,
+            'inventory_table' => $table, 'inventory_id' => $inventoryId, 'slot_ref' => $this->plannedSlotRef,
+        ]);
 
         $sb = new ServerBuilder($pdo);
         // Only stamps server_configurations.motherboard_uuid / chassis_uuid; it reads

@@ -661,7 +661,7 @@ class RackEnclosure
                 . ", updated_at = NOW() WHERE enclosure_uuid = ?");
             $stmt->execute($values);
 
-            $restamped = $moved ? self::restampSleds($pdo, $enclosureUuid) : 0;
+            $restamped = $moved ? self::restampSleds($pdo, $enclosureUuid, $userId) : 0;
 
             if ($ownsTransaction) {
                 $pdo->commit();
@@ -754,7 +754,7 @@ class RackEnclosure
      *
      * @return int number of sleds re-stamped
      */
-    public static function restampSleds($pdo, $enclosureUuid)
+    public static function restampSleds($pdo, $enclosureUuid, $userId = null)
     {
         $enclosure = self::get($pdo, $enclosureUuid);
         if (!$enclosure) {
@@ -777,6 +777,14 @@ class RackEnclosure
         }
 
         try {
+            require_once __DIR__ . '/ServerRelocation.php';
+            $sleds = $pdo->prepare("SELECT config_uuid FROM rack_servers WHERE enclosure_uuid = ?");
+            $sleds->execute([$enclosureUuid]);
+            $from = [];
+            foreach ($sleds->fetchAll(PDO::FETCH_COLUMN) as $configUuid) {
+                $from[$configUuid] = LocationResolver::resolveForConfig($pdo, $configUuid);
+            }
+
             $stmt = $pdo->prepare("UPDATE rack_servers
                                       SET rack_uuid = ?, start_u = ?, u_height = ?, updated_at = NOW()
                                     WHERE enclosure_uuid = ?");
@@ -784,13 +792,15 @@ class RackEnclosure
                 $enclosure['rack_uuid'], (int)$enclosure['start_u'], (int)$enclosure['u_height'], $enclosureUuid,
             ]);
 
-            $sleds = $pdo->prepare("SELECT config_uuid FROM rack_servers WHERE enclosure_uuid = ?");
-            $sleds->execute([$enclosureUuid]);
-
             $n = 0;
-            foreach ($sleds->fetchAll(PDO::FETCH_ASSOC) as $row) {
-                RackPlacement::syncPositionText($pdo, $row['config_uuid']);
-                LocationResolver::syncConfig($pdo, $row['config_uuid']);
+            foreach ($from as $configUuid => $before) {
+                RackPlacement::syncPositionText($pdo, $configUuid);
+                $parts = LocationResolver::syncConfig($pdo, $configUuid);
+                $after = LocationResolver::resolveForConfig($pdo, $configUuid);
+                if ($before !== null && $after !== null) {
+                    ServerRelocation::recordMovement($pdo, $configUuid, $before, $after, $parts,
+                        substr("Moved with enclosure {$enclosure['name']}", 0, 255), null, $userId);
+                }
                 $n++;
             }
 

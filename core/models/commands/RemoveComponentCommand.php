@@ -200,7 +200,10 @@ final class RemoveComponentCommand extends BaseCommand
         $sb = new ServerBuilder($pdo);
 
         $rowsToRemove = array_merge([$this->targetRow], $this->cascadeRows);
-        foreach ($rowsToRemove as $row) {
+        foreach ($rowsToRemove as $i => $row) {
+            recordServerPart($pdo, $this->actor, 'Component removed', $this->configUuid, $row,
+                $i > 0 ? 'Removed with the part it was attached to' : '');
+
             if (is_int($row['id']) && $row['id'] > 0) {
                 // only rows-path rows (positive real ids) have a config_components
                 // row to tombstone -- json-fallback rows use negative synthetic ids

@@ -289,6 +289,32 @@ class ComponentRelocation
     }
 
     /**
+     * The movement row for a site or shelf changed on the edit form or by a bulk update.
+     *
+     * @param array $unit the row before the edit
+     * @param array $new  the columns the edit changed
+     */
+    public static function recordEdit($pdo, $componentType, array $unit, array $new, $userId)
+    {
+        $after = $new + $unit;
+        $name = function (array $row) use ($pdo) {
+            return LocationResolver::locationName($pdo, $row['location_uuid'] ?? null) ?: ($row['Location'] ?? null);
+        };
+        self::recordMovement($pdo, $componentType, $unit, [
+            'from_location_uuid'  => ($unit['location_uuid'] ?? null) ?: null,
+            'from_location_name'  => $name($unit),
+            'from_store_location' => $unit['StoreLocation'] ?? null,
+            'to_location_uuid'    => ($after['location_uuid'] ?? null) ?: null,
+            'to_location_name'    => $name($after),
+            'to_store_location'   => $after['StoreLocation'] ?? null,
+            'reason'              => 'Changed by editing the unit',
+            'ticket_id'           => null,
+            'handover_user_id'    => null,
+            'moved_by'            => $userId,
+        ]);
+    }
+
+    /**
      * The movement row. Names are snapshotted alongside the uuids so the record
      * still reads correctly after a rename or a location delete — see the header
      * of seeder 2026_08_26_006.

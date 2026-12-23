@@ -315,6 +315,12 @@ final class ReplaceComponentCommand extends BaseCommand
             'parent_id' => null, // re-anchor pass below resolves real DB parent_ids after the new row exists
             'slot_ref' => $this->newSlotRef,
         ], $this->actor);
+        recordServerPart($pdo, $this->actor, 'Component removed', $this->configUuid, $this->oldRow, 'Replaced');
+        recordServerPart($pdo, $this->actor, 'Component added', $this->configUuid, [
+            'component_type' => $this->componentType, 'spec_uuid' => $this->newComponentUuid,
+            'inventory_table' => $this->newInventoryRow['table'] ?? null, 'inventory_id' => $newInventoryId,
+            'slot_ref' => $this->newSlotRef,
+        ], 'As the replacement');
 
         // Re-anchor children in config_components: any live row whose
         // parent_id was the OLD row's id now points at the NEW row's real id.

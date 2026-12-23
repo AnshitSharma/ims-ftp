@@ -6,6 +6,7 @@ require_once __DIR__ . '/../compatibility/CpuIdentityMatcher.php';
 require_once __DIR__ . '/../chassis/ChassisManager.php';
 require_once __DIR__ . '/../components/ComponentDataService.php';
 require_once __DIR__ . '/ServerConfiguration.php';
+require_once __DIR__ . '/../../helpers/ActivityLog.php';
 require_once __DIR__ . '/../config/ConfigReadRouter.php';
 
 class ServerBuilder {
@@ -2698,7 +2699,7 @@ class ServerBuilder {
      *
      * @return int units released
      */
-    public function releaseAllComponents($configUuid) {
+    public function releaseAllComponents($configUuid, $userId, $why) {
         require_once __DIR__ . '/../state/StatusMap.php';
         $statusV2 = StatusMap::INVENTORY_LEGACY_TO_V2[1] ?? null;
 
@@ -2706,6 +2707,7 @@ class ServerBuilder {
         $tables[] = 'serverplatforminventory';
 
         $released = 0;
+        $units = [];
         foreach ($tables as $table) {
             $setV2 = ($statusV2 !== null) ? ", status_v2 = ?" : "";
             $sql = "UPDATE `$table`
@@ -2715,6 +2717,13 @@ class ServerBuilder {
             $params = ($statusV2 !== null) ? [$statusV2, $configUuid] : [$configUuid];
 
             try {
+                $held = $this->pdo->prepare("SELECT ID, UUID FROM `$table` WHERE ServerUUID = ? FOR UPDATE");
+                $held->execute([$configUuid]);
+                foreach ($held->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                    $units[] = ['component_type' => substr($table, 0, -strlen('inventory')), 'spec_uuid' => $row['UUID'],
+                                'inventory_table' => $table, 'inventory_id' => $row['ID']];
+                }
+
                 $stmt = $this->pdo->prepare($sql);
                 $stmt->execute($params);
                 $released += $stmt->rowCount();
@@ -2726,6 +2735,11 @@ class ServerBuilder {
                 }
                 throw $e;
             }
+        }
+
+        // The rows that say what was in this server are about to be deleted.
+        foreach ($units as $unit) {
+            recordServerPart($this->pdo, $userId, 'Component removed', $configUuid, $unit, $why);
         }
 
         return $released;
@@ -2747,8 +2761,8 @@ class ServerBuilder {
      *
      * @return int units released
      */
-    public function clearConfigurationComponents($configUuid) {
-        $released = $this->releaseAllComponents($configUuid);
+    public function clearConfigurationComponents($configUuid, $userId) {
+        $released = $this->releaseAllComponents($configUuid, $userId, 'Released when the compute platform changed');
 
         $stmt = $this->pdo->prepare("DELETE FROM config_resources WHERE config_uuid = ?");
         $stmt->execute([$configUuid]);
@@ -2785,7 +2799,7 @@ class ServerBuilder {
      * behaviour. It exists so a config whose components cannot be removed for
      * some other reason can never become undeletable; nothing in the UI sets it.
      */
-    public function deleteConfiguration($configUuid, $force = false) {
+    public function deleteConfiguration($configUuid, $force = false, $userId = null) {
         // RACE CONDITION FIX: Initialize transaction control early
         $ownTransaction = false;
         $releasedCount = 0;
@@ -2825,7 +2839,7 @@ class ServerBuilder {
                 // Release every bound unit back to available stock. The rationale for
                 // driving this off ServerUUID rather than the config JSON, and for doing
                 // it in one statement per table, lives on releaseAllComponents().
-                $releasedCount += $this->releaseAllComponents($configUuid);
+                $releasedCount += $this->releaseAllComponents($configUuid, $userId, 'Released when the server was deleted');
             }
 
             // Note: legacy component data lives in JSON columns, no separate table

@@ -73,7 +73,7 @@ function freshDatabase() {
     $pdo->exec('CREATE TABLE user_roles (id INTEGER PRIMARY KEY, user_id INT, role_id INT, assigned_by INT)');
     $pdo->exec('CREATE TABLE auth_tokens (user_id INT)');
     $pdo->exec('CREATE TABLE password_resets (user_id INT)');
-    $pdo->exec('CREATE TABLE inventory_log (user_id INT, component_type TEXT, component_id INT, action TEXT, notes TEXT,
+    $pdo->exec('CREATE TABLE inventory_log (user_id INT, component_type TEXT, component_id INT, action TEXT, old_data TEXT, new_data TEXT, notes TEXT,
         ip_address TEXT, user_agent TEXT, created_at TEXT)');
     $pdo->exec("INSERT INTO roles (id, name) VALUES (1,'super_admin'),(2,'admin'),(3,'helpdesk'),(4,'technician'),(5,'manager'),(6,'viewer')");
     $names = ['users.create', 'users.edit', 'users.delete', 'users.manage_roles', 'acl.manage', 'cpu.view',

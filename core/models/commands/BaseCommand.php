@@ -5,6 +5,7 @@ require_once __DIR__ . '/../validation/TargetStateBuilder.php';
 require_once __DIR__ . '/../validation/ValidationEngine.php';
 require_once __DIR__ . '/../validation/Verdict.php';
 require_once __DIR__ . '/../state/StateGuard.php';
+require_once __DIR__ . '/../../helpers/ActivityLog.php';
 
 /*
  * U-D.4: the CommandLayer flag reader lived here. COMMAND_LAYER_ENABLED is
