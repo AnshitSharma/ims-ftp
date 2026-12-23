@@ -451,9 +451,53 @@ class ACL {
     }
     
     /**
-     * Create new role
+     * Swap one of a user's roles for another in one step, so a failure leaves the old role in
+     * place and never both.
      */
-    public function createRole($name, $displayName, $description = null, $basicPermissionsOnly = true) {
+    public function replaceRole($userId, $oldRoleId, $newRoleId, $assignedBy = null) {
+        try {
+            $this->pdo->beginTransaction();
+
+            $stmt = $this->pdo->prepare("SELECT id FROM user_roles WHERE user_id = ? AND role_id = ?");
+            $stmt->execute([$userId, $newRoleId]);
+            if ($stmt->fetchColumn() === false) {
+                $stmt = $this->pdo->prepare("INSERT INTO user_roles (user_id, role_id, assigned_by) VALUES (?, ?, ?)");
+                $stmt->execute([$userId, $newRoleId, $assignedBy]);
+            }
+            if ((string)$oldRoleId !== (string)$newRoleId) {
+                $stmt = $this->pdo->prepare("DELETE FROM user_roles WHERE user_id = ? AND role_id = ?");
+                $stmt->execute([$userId, $oldRoleId]);
+            }
+
+            $this->pdo->commit();
+
+            // Clear cache
+            unset($this->userPermissions[$userId]);
+            unset($this->userRoles[$userId]);
+
+            return true;
+        } catch (PDOException $e) {
+            $this->pdo->rollBack();
+            error_log("Error replacing role: " . $e->getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Make this the one role new users get when none is chosen.
+     */
+    public function setDefaultRole($roleId) {
+        $stmt = $this->pdo->prepare("UPDATE roles SET is_default = CASE WHEN id = ? THEN 1 ELSE 0 END");
+        return $stmt->execute([$roleId]);
+    }
+
+    /**
+     * Create new role
+     *
+     * @param array|null $permissions permission_id => granted. When given it is the role's whole
+     *                                set and $basicPermissionsOnly is ignored.
+     */
+    public function createRole($name, $displayName, $description = null, $basicPermissionsOnly = true, $permissions = null, $isDefault = false) {
         try {
             $this->pdo->beginTransaction();
             
@@ -465,8 +509,17 @@ class ACL {
             $stmt->execute([$name, $displayName, $description]);
             $roleId = $this->pdo->lastInsertId();
             
-            // Assign basic permissions if requested
-            if ($basicPermissionsOnly) {
+            if ($permissions !== null) {
+                $stmt = $this->pdo->prepare("
+                    INSERT INTO role_permissions (role_id, permission_id, granted)
+                    VALUES (?, ?, 1)
+                ");
+                foreach ($permissions as $permissionId => $granted) {
+                    if ($granted) {
+                        $stmt->execute([$roleId, $permissionId]);
+                    }
+                }
+            } elseif ($basicPermissionsOnly) {
                 $stmt = $this->pdo->prepare("
                     INSERT INTO role_permissions (role_id, permission_id, granted)
                     SELECT ?, id, 1 FROM permissions WHERE is_basic = 1
@@ -474,6 +527,10 @@ class ACL {
                 $stmt->execute([$roleId]);
             }
             
+            if ($isDefault) {
+                $this->setDefaultRole($roleId);
+            }
+
             $this->pdo->commit();
             return $roleId;
             

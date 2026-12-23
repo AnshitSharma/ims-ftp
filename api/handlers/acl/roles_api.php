@@ -98,8 +98,15 @@ switch ($operation) {
         $name = trim($_POST['name'] ?? '');
         $displayName = trim($_POST['display_name'] ?? '');
         $description = trim($_POST['description'] ?? '');
-        $basicPermissions = isset($_POST['basic_permissions']) ? (bool)$_POST['basic_permissions'] : true;
-        
+        // The form sends the text 'false', which a (bool) cast reads as true.
+        $basicPermissions = filter_var($_POST['basic_permissions'] ?? true, FILTER_VALIDATE_BOOLEAN);
+        $permissions = $_POST['permissions'] ?? null;
+        $isDefault = filter_var($_POST['is_default'] ?? false, FILTER_VALIDATE_BOOLEAN);
+
+        if ($permissions !== null && !is_array($permissions)) {
+            send_json_response(0, 1, 400, "Permissions must be an array");
+        }
+
         if (empty($name) || empty($displayName)) {
             send_json_response(0, 1, 400, "Role name and display name are required");
         }
@@ -108,10 +115,15 @@ switch ($operation) {
         if (!preg_match('/^[a-z0-9_]+$/', $name)) {
             send_json_response(0, 1, 400, "Role name can only contain lowercase letters, numbers, and underscores");
         }
-        
+
+        if ($permissions !== null) {
+            requireGrantPolicy();
+            GrantPolicy::assertMayGrantPermissions($pdo, $user, $permissions);
+        }
+
         try {
-            $roleId = $acl->createRole($name, $displayName, $description, $basicPermissions);
-            
+            $roleId = $acl->createRole($name, $displayName, $description, $basicPermissions, $permissions, $isDefault);
+
             if ($roleId) {
                 logActivity($pdo, $user['id'], 'create', 'role', $roleId, "Created role: $displayName");
                 
@@ -144,7 +156,8 @@ switch ($operation) {
         $roleId = $_POST['id'] ?? '';
         $displayName = trim($_POST['display_name'] ?? '');
         $description = trim($_POST['description'] ?? '');
-        
+        $isDefault = isset($_POST['is_default']) ? filter_var($_POST['is_default'], FILTER_VALIDATE_BOOLEAN) : null;
+
         if (empty($roleId) || empty($displayName)) {
             send_json_response(0, 1, 400, "Role ID and display name are required");
         }
@@ -158,7 +171,18 @@ switch ($operation) {
             if (!$role) {
                 send_json_response(0, 1, 404, "Role not found");
             }
-            
+
+            $makeDefault = $isDefault === true && !$role['is_default'];
+            if ($makeDefault) {
+                // Every account created without a role gets this one, so it needs the same
+                // right as assigning it.
+                requireGrantPolicy();
+                GrantPolicy::assertMayAssignRole($pdo, $user, $roleId);
+            }
+            if ($isDefault === false && $role['is_default']) {
+                send_json_response(0, 1, 409, "New users need a default role. Set another role as the default instead.");
+            }
+
             // Update role details
             $stmt = $pdo->prepare("
                 UPDATE roles 
@@ -166,8 +190,9 @@ switch ($operation) {
                 WHERE id = ?
             ");
             
-            if ($stmt->execute([$displayName, $description, $roleId])) {
-                logActivity($pdo, $user['id'], 'update', 'role', $roleId, "Updated role: $displayName");
+            if ($stmt->execute([$displayName, $description, $roleId]) && (!$makeDefault || $acl->setDefaultRole($roleId))) {
+                logActivity($pdo, $user['id'], 'update', 'role', $roleId,
+                    "Updated role: $displayName" . ($makeDefault ? ' (now the default for new users)' : ''));
                 
                 send_json_response(1, 1, 200, "Role updated successfully");
             } else {
@@ -297,12 +322,22 @@ switch ($operation) {
             send_json_response(0, 1, 400, "User ID and Role ID are required");
         }
         
+        // Optional: the role this one takes the place of, swapped in one step.
+        $replaceRoleId = $_POST['replace_role_id'] ?? '';
+
         requireGrantPolicy();
         GrantPolicy::assertMayAssignRole($pdo, $user, $roleId);
+        if (!empty($replaceRoleId)) {
+            GrantPolicy::assertMayAssignRole($pdo, $user, $replaceRoleId, 'revoke');
+        }
 
         try {
-            if ($acl->assignRole($userId, $roleId, $user['id'])) {
-                logActivity($pdo, $user['id'], 'assign_role', 'user', $userId, "Assigned role ID: $roleId");
+            $saved = empty($replaceRoleId)
+                ? $acl->assignRole($userId, $roleId, $user['id'])
+                : $acl->replaceRole($userId, $replaceRoleId, $roleId, $user['id']);
+            if ($saved) {
+                logActivity($pdo, $user['id'], 'assign_role', 'user', $userId,
+                    "Assigned role ID: $roleId" . (empty($replaceRoleId) ? '' : " in place of role ID: $replaceRoleId"));
                 
                 send_json_response(1, 1, 200, "Role assigned successfully");
             } else {
