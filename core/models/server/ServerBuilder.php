@@ -606,10 +606,7 @@ class ServerBuilder {
             return ['ok' => true, 'slot_ref' => null]; // own connector, not a PCIe slot
         }
 
-        $isRiser = $componentType === 'risercard' || ($spec['component_subtype'] ?? null) === 'Riser Card';
-        $resource = $isRiser ? 'riser_slot' : 'pcie_slot';
-
-        return SlotPlanner::plan($current, $resource, SlotPlanner::extractCardWidth($spec), null);
+        return SlotPlanner::plan($current, SlotPlanner::resourceFor($componentType, $spec), SlotPlanner::extractCardWidth($spec), null);
     }
 
     /**

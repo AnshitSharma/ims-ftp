@@ -148,7 +148,9 @@ final class AddComponentCommand extends BaseCommand
     /** The real (stock-claiming) path: lock a physical unit and gate on its availability. */
     private function resolveRealComponent(array $lockedRow): void
     {
-        $this->resolvedInventoryRow = $this->lockAndCheckComponent();
+        $this->resolvedInventoryRow = $this->lockUnit(
+            $this->componentType, $this->componentUuid, $this->exactInventoryId(), $this->options['serial_number'] ?? null
+        );
         if ($this->resolvedInventoryRow === null && $this->exactInventoryId() !== null) {
             // A named unit that is gone (deleted, or not this model) is not a
             // "not yet" a prerequisite can fix, so it must not use the deferrable
@@ -216,15 +218,8 @@ final class AddComponentCommand extends BaseCommand
             return; // virtual placement: no physical unit to double-book
         }
 
-        $stmt = $this->pdo->prepare(
-            'SELECT config_uuid FROM config_components
-              WHERE inventory_table = ? AND inventory_id = ? AND component_type = ?
-                AND removed_at IS NULL
-              LIMIT 1'
-        );
-        $stmt->execute([$table, $unitId, $this->componentType]);
-        $holder = $stmt->fetchColumn();
-        if ($holder === false) {
+        $holder = $this->unitHolder($table, $unitId, $this->componentType);
+        if ($holder === null) {
             return;
         }
 
@@ -547,66 +542,6 @@ final class AddComponentCommand extends BaseCommand
     }
 
     /**
-     * Own copy of ServerBuilder::lockAndCheckComponent()'s SELECT ... FOR
-     * UPDATE semantics (was lines 5463-5523) — commands must not depend on
-     * ServerBuilder for locking, per U-C.1's own precedent for
-     * lockAndLoadConfigRow(). Table-name lookup uses ServerBuilder's own
-     * public getComponentInventoryTable() (a static {type}inventory naming
-     * convention, not per-call state) rather than duplicating that map.
-     *
-     * @return array{table:string, data:array}|null
-     */
-    private function lockAndCheckComponent(): ?array
-    {
-        // Type validity is asserted in buildTarget() before either resolution path.
-        $table = (new ServerBuilder($this->pdo))->getComponentInventoryTable($this->componentType);
-
-        $serialNumber = $this->options['serial_number'] ?? null;
-        $exactId = $this->exactInventoryId();
-        if ($exactId !== null) {
-            $stmt = $this->pdo->prepare("
-                SELECT ID, UUID, SerialNumber, Status, ServerUUID, Location, RackPosition
-                FROM `$table` WHERE ID = ? AND UUID = ? FOR UPDATE
-            ");
-            $stmt->execute([$exactId, $this->componentUuid]);
-        } elseif ($serialNumber !== null) {
-            $stmt = $this->pdo->prepare("
-                SELECT ID, UUID, SerialNumber, Status, ServerUUID, Location, RackPosition
-                FROM `$table` WHERE UUID = ? AND SerialNumber = ? FOR UPDATE
-            ");
-            $stmt->execute([$this->componentUuid, $serialNumber]);
-        } else {
-            // BUGFIX (A-L1, matching ServerBuilder::lockAndCheckComponent()): the
-            // ordering was `ORDER BY Status ASC` with no LIMIT. Status is
-            // 0=failed / 1=available / 2=in_use, so ASC returned the FAILED unit first
-            // and any add without an explicit serial was rejected as defective while
-            // good stock sat available. LIMIT 1 also stops FOR UPDATE locking every
-            // unit of the model for the transaction's lifetime.
-            // LOCATION PREFERENCE (2026-08-26): with two units of one model at
-            // two sites, prefer the one that is already where this server is.
-            // Returns null -- and the SQL below is then byte-identical to what
-            // it was -- whenever the location columns or the server's own
-            // location are unknown. A preference, never a filter: the only free
-            // unit still wins even when it is at the wrong site.
-            $preferLocation = LocationResolver::preferredUnitLocation($this->pdo, $table, $this->configUuid);
-            $locationOrder  = $preferLocation !== null ? '(location_uuid = ?) DESC, ' : '';
-            $params         = $preferLocation !== null
-                ? [$this->componentUuid, $preferLocation]
-                : [$this->componentUuid];
-
-            $stmt = $this->pdo->prepare("
-                SELECT ID, UUID, SerialNumber, Status, ServerUUID, Location, RackPosition
-                FROM `$table` WHERE UUID = ?
-                ORDER BY (Status = 1) DESC, (Status = 2) DESC, {$locationOrder}ID ASC
-                LIMIT 1 FOR UPDATE
-            ");
-            $stmt->execute($params);
-        }
-        $row = $stmt->fetch(PDO::FETCH_ASSOC);
-        return $row ? ['table' => $table, 'data' => $row] : null;
-    }
-
-    /**
      * The stock unit this command bound, after execute(): what a caller should
      * report, rather than the unit some earlier, unlocked lookup guessed at.
      * Null for a virtual build (no unit) or before execute().
@@ -637,24 +572,8 @@ final class AddComponentCommand extends BaseCommand
     /** @return array{ok:bool, slot_ref:?string, error:?string, error_code:?string} */
     private function planSlot(TargetState $current): array
     {
-        $dataUtils = new DataExtractionUtilities();
-        switch ($this->componentType) {
-            case 'nic':
-                $spec = $dataUtils->getNICByUUID($this->componentUuid);
-                break;
-            case 'hbacard':
-                $spec = $dataUtils->getHBACardByUUID($this->componentUuid);
-                break;
-            case 'pciecard':
-                $spec = $dataUtils->getPCIeCardByUUID($this->componentUuid);
-                break;
-            case 'risercard':
-                $spec = $dataUtils->getRiserCardByUUID($this->componentUuid);
-                break;
-            default:
-                return ['ok' => false, 'slot_ref' => null, 'error' => 'not a slotted type', 'error_code' => 'not_slotted'];
-        }
-        if (!is_array($spec)) {
+        $spec = self::slotCardSpec($this->componentType, $this->componentUuid);
+        if ($spec === null) {
             return ['ok' => false, 'slot_ref' => null, 'error' => 'spec not found', 'error_code' => 'spec_not_found'];
         }
 
@@ -663,13 +582,6 @@ final class AddComponentCommand extends BaseCommand
         if (SlotPlanner::dedicatedSlotKind($spec) !== null) {
             return ['ok' => true, 'slot_ref' => null, 'error' => null, 'error_code' => null];
         }
-
-        // Type is the riser test since the 2026-08-14 split; the subtype test stays
-        // as a fallback for any pciecard row still labelled 'Riser Card'.
-        $isRiser = $this->componentType === 'risercard'
-            || ($spec['component_subtype'] ?? null) === 'Riser Card';
-        $resource = $isRiser ? 'riser_slot' : 'pcie_slot';
-        $width = SlotPlanner::extractCardWidth($spec);
 
         // ROOT CAUSE of "no card is ever slotted" (2026-09-01). The frontend sends
         // slot_position unconditionally, defaulting to '' (server-api.js
@@ -682,6 +594,8 @@ final class AddComponentCommand extends BaseCommand
         // occupancy key never fires, and slot capacity is not enforced at all.
         // requestedSlotRef() now also treats a free-text label as no request, so a
         // card added with one is placed and persisted instead of left slotless.
-        return SlotPlanner::plan($current, $resource, $width, $this->requestedSlotRef());
+        return SlotPlanner::plan(
+            $current, SlotPlanner::resourceFor($this->componentType, $spec), SlotPlanner::extractCardWidth($spec), $this->requestedSlotRef()
+        );
     }
 }

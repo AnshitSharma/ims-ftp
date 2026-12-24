@@ -197,7 +197,7 @@ final class ReplaceComponentCommand extends BaseCommand
             return $this->buildReplacedTarget($current);
         }
 
-        $this->newInventoryRow = $this->lockAndCheckComponent();
+        $this->newInventoryRow = $this->lockIncomingUnit();
         if ($this->newInventoryRow === null) {
             // 'inventory_component_not_found' — the REPLACEMENT has no unit in
             // stock, which a request can fix by raising an
@@ -363,7 +363,7 @@ final class ReplaceComponentCommand extends BaseCommand
             }
         }
         foreach ($cards as $i => $position) {
-            $spec = self::cardSpec($components[$i]['component_type'], $components[$i]['spec_uuid']);
+            $spec = self::slotCardSpec($components[$i]['component_type'], $components[$i]['spec_uuid']);
             $width = is_array($spec) ? SlotPlanner::extractCardWidth($spec) : null;
             $slotRef = $newSlots[$position] ?? null;
             if ($slotRef === null
@@ -494,65 +494,19 @@ final class ReplaceComponentCommand extends BaseCommand
         }
     }
 
-    /** Own copy of the inventory lock helper (matches AddComponentCommand's own, per-unit — commands must not share state via ServerBuilder). */
-    private function lockAndCheckComponent(): ?array
+    /** The unit going in: the one the caller named (a technician is holding it), else the best free one. [M-11] */
+    private function lockIncomingUnit(): ?array
     {
-        $sb = new ServerBuilder($this->pdo);
-        if (!$sb->isValidComponentType($this->componentType)) {
+        if (!(new ServerBuilder($this->pdo))->isValidComponentType($this->componentType)) {
             throw new CommandFailed('invalid_component_type', "Invalid component type: {$this->componentType}", 400);
         }
-        $table = $sb->getComponentInventoryTable($this->componentType);
-
-        // BUGFIX (A-L1, matching ServerBuilder::lockAndCheckComponent()): `ORDER BY
-        // Status ASC` put FAILED units (Status=0) first, so a replacement picked a
-        // defective unit ahead of an available one. LIMIT 1 bounds the lock scope.
-        // LOCATION PREFERENCE (2026-08-26): see AddComponentCommand's own copy.
-        // Null when the location columns or the server's location are unknown,
-        // and the SQL is then byte-identical to what it was.
-        // WHEN THE CALLER NAMES THE UNIT, USE THAT UNIT. [M-11]
-        //
-        // Add has always honoured an explicit serial; Replace ignored one and
-        // picked by model, so a technician who said "put THIS card in" got
-        // whichever unit of that model sorted first. On a replacement that is
-        // worse than on an add: the person is standing at the machine with a
-        // specific part in their hand, and the row that ends up bound to the
-        // server is a record of which physical object is in it.
-        $explicitUnitId = isset($this->options['new_inventory_id']) && $this->options['new_inventory_id'] !== null
-            ? (int)$this->options['new_inventory_id']
-            : null;
-        $explicitSerial = isset($this->options['serial_number']) && $this->options['serial_number'] !== ''
-            ? (string)$this->options['serial_number']
-            : null;
-
-        if ($explicitUnitId !== null) {
-            $stmt = $this->pdo->prepare("
-                SELECT ID, UUID, SerialNumber, Status, ServerUUID, Location, RackPosition
-                FROM `$table` WHERE ID = ? AND UUID = ? FOR UPDATE
-            ");
-            $stmt->execute([$explicitUnitId, $this->newComponentUuid]);
-        } elseif ($explicitSerial !== null) {
-            $stmt = $this->pdo->prepare("
-                SELECT ID, UUID, SerialNumber, Status, ServerUUID, Location, RackPosition
-                FROM `$table` WHERE UUID = ? AND SerialNumber = ? FOR UPDATE
-            ");
-            $stmt->execute([$this->newComponentUuid, $explicitSerial]);
-        } else {
-            $preferLocation = LocationResolver::preferredUnitLocation($this->pdo, $table, $this->configUuid);
-            $locationOrder  = $preferLocation !== null ? '(location_uuid = ?) DESC, ' : '';
-            $params         = $preferLocation !== null
-                ? [$this->newComponentUuid, $preferLocation]
-                : [$this->newComponentUuid];
-
-            $stmt = $this->pdo->prepare("
-                SELECT ID, UUID, SerialNumber, Status, ServerUUID, Location, RackPosition
-                FROM `$table` WHERE UUID = ?
-                ORDER BY (Status = 1) DESC, (Status = 2) DESC, {$locationOrder}ID ASC
-                LIMIT 1 FOR UPDATE
-            ");
-            $stmt->execute($params);
-        }
-        $row = $stmt->fetch(PDO::FETCH_ASSOC);
-        return $row ? ['table' => $table, 'data' => $row] : null;
+        $serial = (string)($this->options['serial_number'] ?? '');
+        return $this->lockUnit(
+            $this->componentType,
+            $this->newComponentUuid,
+            isset($this->options['new_inventory_id']) ? (int)$this->options['new_inventory_id'] : null,
+            $serial !== '' ? $serial : null
+        );
     }
 
     /**
@@ -593,15 +547,8 @@ final class ReplaceComponentCommand extends BaseCommand
             return; // swapping a unit for itself is a no-op, not a double-booking
         }
 
-        $stmt = $this->pdo->prepare(
-            'SELECT config_uuid FROM config_components
-              WHERE inventory_table = ? AND inventory_id = ? AND component_type = ?
-                AND removed_at IS NULL
-              LIMIT 1'
-        );
-        $stmt->execute([$table, $unitId, $this->componentType]);
-        $holder = $stmt->fetchColumn();
-        if ($holder === false) {
+        $holder = $this->unitHolder($table, $unitId, $this->componentType);
+        if ($holder === null) {
             return;
         }
 
@@ -613,26 +560,10 @@ final class ReplaceComponentCommand extends BaseCommand
         );
     }
 
-    private static function cardSpec(string $type, string $uuid)
-    {
-        $dataUtils = new DataExtractionUtilities();
-        switch ($type) {
-            case 'nic':
-                return $dataUtils->getNICByUUID($uuid);
-            case 'hbacard':
-                return $dataUtils->getHBACardByUUID($uuid);
-            case 'pciecard':
-                return $dataUtils->getPCIeCardByUUID($uuid);
-            case 'risercard':
-                return $dataUtils->getRiserCardByUUID($uuid);
-        }
-        return null;
-    }
-
     private function planSlot(TargetState $withoutOld): ?string
     {
-        $spec = self::cardSpec($this->componentType, $this->newComponentUuid);
-        if (!is_array($spec)) {
+        $spec = self::slotCardSpec($this->componentType, $this->newComponentUuid);
+        if ($spec === null) {
             return null;
         }
 
@@ -642,11 +573,7 @@ final class ReplaceComponentCommand extends BaseCommand
             return null;
         }
 
-        // Type is the riser test since the 2026-08-14 split; the subtype test stays
-        // as a fallback for any pciecard row still labelled 'Riser Card'.
-        $isRiser = $this->componentType === 'risercard'
-            || ($spec['component_subtype'] ?? null) === 'Riser Card';
-        $resource = $isRiser ? 'riser_slot' : 'pcie_slot';
+        $resource = SlotPlanner::resourceFor($this->componentType, $spec);
         $width = SlotPlanner::extractCardWidth($spec);
 
         // Slot inheritance: the old row's slot_ref is free again in $withoutOld
