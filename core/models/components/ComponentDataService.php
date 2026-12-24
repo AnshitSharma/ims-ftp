@@ -7,10 +7,6 @@ require_once __DIR__ . '/PlatformSpecIndex.php';
 class ComponentDataService {
     private static $instance = null;
     private $jsonCache = [];
-    private $componentSpecsCache = [];
-    private $componentSearchCache = [];
-    private $cacheStats = [];
-    private $maxCacheSize = 1000; // Maximum cached components
     private $specCache; // ComponentSpecCache instance
     private $uuidIndex = []; // UUID → component location index for O(1) lookups
 
@@ -240,7 +236,7 @@ class ComponentDataService {
         return PlatformSpecIndex::find($componentType, $uuid);
     }
 
-    public function findComponentByUuid($componentType, $uuid, $databaseRecord = null) {
+    public function findComponentByUuid($componentType, $uuid) {
         // A board or chassis that belongs to a server compute platform is described
         // inside the platform file, not in motherboard-/chasis-level-3.json, and has no
         // inventory row of its own. Checked FIRST so every engine consumer
@@ -371,11 +367,6 @@ class ComponentDataService {
             }
         }
 
-        // If direct match fails and we have database record, try smart matching
-        if ($databaseRecord) {
-            return $this->findComponentBySmartMatching($componentType, $databaseRecord, $jsonData);
-        }
-
         return null;
     }
 
@@ -487,12 +478,6 @@ class ComponentDataService {
                 return true;
             }
 
-            // Skip JSON validation for synthetic onboard NIC UUIDs
-            if ($componentType === 'nic' && str_starts_with($uuid, 'onboard-nic-')) {
-                error_log("Skipping JSON validation for onboard NIC: $uuid");
-                return true; // Onboard NICs don't exist in JSON, they are dynamically created
-            }
-
             $jsonData = $this->loadJsonData($componentType);
             error_log("JSON data loaded successfully for $componentType");
 
@@ -598,14 +583,10 @@ class ComponentDataService {
         return 'generated-' . md5($identifier);
     }
 
-    public function getComponentSpecifications($componentType, $uuid, $databaseRecord = null) {
-        $component = $this->findComponentByUuid($componentType, $uuid, $databaseRecord);
+    public function getComponentSpecifications($componentType, $uuid) {
+        $component = $this->findComponentByUuid($componentType, $uuid);
         
         if (!$component) {
-            // If no JSON match found, return basic specs from database record
-            if ($databaseRecord) {
-                return $this->extractBasicSpecsFromDatabase($componentType, $databaseRecord);
-            }
             return null;
         }
 
@@ -840,293 +821,6 @@ class ComponentDataService {
         return true;
     }
 
-    public function clearCache($componentType = null) {
-        if ($componentType) {
-            unset($this->jsonCache[$componentType], $this->uuidIndex[$componentType]);
-        } else {
-            $this->jsonCache = [];
-            $this->uuidIndex = [];
-        }
-    }
-
-    /**
-     * Smart matching: Find JSON component by serial number, model name, or notes
-     */
-    private function findComponentBySmartMatching($componentType, $databaseRecord, $jsonData) {
-        $serialNumber = $databaseRecord['SerialNumber'] ?? '';
-        $notes = $databaseRecord['Notes'] ?? '';
-        
-        // Extract potential model name from notes or serial number
-        $potentialMatches = $this->extractPotentialMatches($notes, $serialNumber);
-        
-        foreach ($jsonData as $brand) {
-            if (isset($brand['models'])) {
-                foreach ($brand['models'] as $model) {
-                    // Check if model matches any potential matches
-                    $modelName = $model['model'] ?? '';
-                    
-                    foreach ($potentialMatches as $match) {
-                        if ($this->isModelMatch($modelName, $match, $brand)) {
-                            return array_merge($model, [
-                                'uuid' => $this->getOrGenerateUuid($model, $componentType),
-                                'brand' => $brand['brand'] ?? null,
-                                'series' => $brand['series'] ?? null,
-                                'family' => $brand['family'] ?? null,
-                                'matched_by' => 'smart_matching',
-                                'match_confidence' => $this->calculateMatchConfidence($modelName, $match, $notes)
-                            ]);
-                        }
-                    }
-                }
-            }
-        }
-        
-        return null;
-    }
-
-    /**
-     * Extract potential model names from notes and serial number
-     */
-    private function extractPotentialMatches($notes, $serialNumber) {
-        $matches = [];
-        
-        // Add serial number if it looks like a model name
-        if (preg_match('/^[A-Z][A-Z0-9\-\.]+/i', $serialNumber)) {
-            $matches[] = $serialNumber;
-        }
-        
-        // Extract model patterns from notes
-        if ($notes) {
-            // Common CPU patterns: i7-12700K, Xeon E5-2680, etc.
-            if (preg_match_all('/([A-Z]+[\-\s]?\d+[A-Z]*[\+\-]?)/i', $notes, $cpuMatches)) {
-                $matches = array_merge($matches, $cpuMatches[1]);
-            }
-            
-            // Motherboard patterns: X13DRG-H, Z690-A, etc.
-            if (preg_match_all('/([A-Z]+\d+[A-Z\-]*)/i', $notes, $mbMatches)) {
-                $matches = array_merge($matches, $mbMatches[1]);
-            }
-            
-            // Memory patterns: DDR4-3200, DDR5-4800, etc.
-            if (preg_match_all('/(DDR[45]\-\d+|\d+GB)/i', $notes, $ramMatches)) {
-                $matches = array_merge($matches, $ramMatches[1]);
-            }
-        }
-        
-        return array_unique($matches);
-    }
-
-    /**
-     * Check if model name matches potential match
-     */
-    private function isModelMatch($modelName, $potentialMatch, $brand) {
-        $modelName = strtolower(trim($modelName));
-        $potentialMatch = strtolower(trim($potentialMatch));
-        
-        // Exact match
-        if ($modelName === $potentialMatch) {
-            return true;
-        }
-        
-        // Partial match with high confidence
-        if (strlen($potentialMatch) > 3 && strpos($modelName, $potentialMatch) !== false) {
-            return true;
-        }
-        
-        // Reverse partial match
-        if (strlen($modelName) > 3 && strpos($potentialMatch, $modelName) !== false) {
-            return true;
-        }
-        
-        // Brand-specific matching patterns
-        $brandName = strtolower($brand['brand'] ?? '');
-        if ($brandName === 'intel' && preg_match('/xeon|core|pentium|celeron/i', $potentialMatch)) {
-            return $this->fuzzyMatch($modelName, $potentialMatch);
-        }
-        
-        if ($brandName === 'amd' && preg_match('/ryzen|epyc|threadripper/i', $potentialMatch)) {
-            return $this->fuzzyMatch($modelName, $potentialMatch);
-        }
-        
-        return false;
-    }
-
-    /**
-     * Calculate match confidence score
-     */
-    private function calculateMatchConfidence($modelName, $match, $notes) {
-        $confidence = 0.0;
-        
-        // Exact match = 100%
-        if (strtolower($modelName) === strtolower($match)) {
-            return 1.0;
-        }
-        
-        // Partial match confidence based on overlap
-        $modelLower = strtolower($modelName);
-        $matchLower = strtolower($match);
-        
-        if (strpos($modelLower, $matchLower) !== false) {
-            $confidence = strlen($matchLower) / strlen($modelLower);
-        } elseif (strpos($matchLower, $modelLower) !== false) {
-            $confidence = strlen($modelLower) / strlen($matchLower);
-        }
-        
-        // Boost confidence if found in notes context
-        if (stripos($notes, $modelName) !== false) {
-            $confidence += 0.3;
-        }
-        
-        return min(1.0, $confidence);
-    }
-
-    /**
-     * Fuzzy string matching for similar model names
-     */
-    private function fuzzyMatch($str1, $str2) {
-        $str1 = strtolower(preg_replace('/[^a-z0-9]/', '', $str1));
-        $str2 = strtolower(preg_replace('/[^a-z0-9]/', '', $str2));
-        
-        if (strlen($str1) === 0 || strlen($str2) === 0) {
-            return false;
-        }
-        
-        $similarity = 0;
-        similar_text($str1, $str2, $similarity);
-        
-        return $similarity > 70; // 70% similarity threshold
-    }
-
-    /**
-     * Extract basic specifications from database record when JSON not available
-     */
-    private function extractBasicSpecsFromDatabase($componentType, $databaseRecord) {
-        $basicSpecs = [
-            'uuid' => $databaseRecord['UUID'] ?? null,
-            'serial_number' => $databaseRecord['SerialNumber'] ?? null,
-            'notes' => $databaseRecord['Notes'] ?? null,
-            'status' => $databaseRecord['Status'] ?? 0,
-            'source' => 'database_fallback'
-        ];
-        
-        // Component-specific extractions from notes field
-        $notes = $databaseRecord['Notes'] ?? '';
-        
-        switch ($componentType) {
-            case 'cpu':
-                $basicSpecs['socket'] = $this->extractSocketFromNotes($notes);
-                $basicSpecs['tdp_w'] = $this->extractTDPFromNotes($notes);
-                $basicSpecs['cores'] = $this->extractCoresFromNotes($notes);
-                break;
-                
-            case 'motherboard':
-                $basicSpecs['socket'] = $this->extractSocketFromNotes($notes);
-                $basicSpecs['memory_type'] = $this->extractMemoryTypeFromNotes($notes);
-                $basicSpecs['form_factor'] = $this->extractFormFactorFromNotes($notes);
-                break;
-                
-            case 'ram':
-                $basicSpecs['memory_type'] = $this->extractMemoryTypeFromNotes($notes);
-                $basicSpecs['capacity_gb'] = $this->extractCapacityFromNotes($notes);
-                $basicSpecs['frequency_mhz'] = $this->extractFrequencyFromNotes($notes);
-                break;
-                
-            case 'storage':
-                $basicSpecs['interface'] = $this->extractStorageInterfaceFromNotes($notes);
-                $basicSpecs['capacity_gb'] = $this->extractCapacityFromNotes($notes);
-                $basicSpecs['storage_type'] = $this->extractStorageTypeFromNotes($notes);
-                break;
-        }
-        
-        return $basicSpecs;
-    }
-
-    // Helper methods for extracting information from notes
-    private function extractSocketFromNotes($notes) {
-        if (preg_match('/socket[\s:]*(LGA\s*\d+|AM[45]\+?|TR4|sTRX4)/i', $notes, $matches)) {
-            return trim($matches[1]);
-        }
-        return null;
-    }
-
-    private function extractTDPFromNotes($notes) {
-        if (preg_match('/(\d+)\s*W(?:att)?/i', $notes, $matches)) {
-            return intval($matches[1]);
-        }
-        return null;
-    }
-
-    private function extractCoresFromNotes($notes) {
-        if (preg_match('/(\d+)\s*core/i', $notes, $matches)) {
-            return intval($matches[1]);
-        }
-        return null;
-    }
-
-    private function extractMemoryTypeFromNotes($notes) {
-        if (preg_match('/DDR[345]/i', $notes, $matches)) {
-            return strtoupper($matches[0]);
-        }
-        return null;
-    }
-
-    private function extractFormFactorFromNotes($notes) {
-        if (preg_match('/(ATX|mATX|ITX|EATX)/i', $notes, $matches)) {
-            return strtoupper($matches[1]);
-        }
-        return null;
-    }
-
-    private function extractCapacityFromNotes($notes) {
-        if (preg_match('/(\d+)\s*(GB|TB)/i', $notes, $matches)) {
-            $capacity = intval($matches[1]);
-            if (strtoupper($matches[2]) === 'TB') {
-                $capacity *= 1024;
-            }
-            return $capacity;
-        }
-        return null;
-    }
-
-    private function extractFrequencyFromNotes($notes) {
-        if (preg_match('/(\d{3,5})\s*MHz/i', $notes, $matches)) {
-            return intval($matches[1]);
-        }
-        return null;
-    }
-
-    private function extractStorageInterfaceFromNotes($notes) {
-        if (preg_match('/(SATA|NVMe|SAS|PCIe)/i', $notes, $matches)) {
-            return strtoupper($matches[1]);
-        }
-        return null;
-    }
-
-    private function extractStorageTypeFromNotes($notes) {
-        if (preg_match('/(SSD|HDD|NVMe)/i', $notes, $matches)) {
-            return strtoupper($matches[1]);
-        }
-        return null;
-    }
-    
-    /**
-     * Get cache statistics
-     */
-    public function getCacheStats() {
-        return [
-            'json_cache_size' => count($this->jsonCache),
-            'specs_cache_size' => count($this->componentSpecsCache),
-            'search_cache_size' => count($this->componentSearchCache),
-            'max_cache_size' => $this->maxCacheSize,
-            'operations' => $this->cacheStats,
-            'memory_usage_estimate' => [
-                'json_cache_kb' => round(strlen(serialize($this->jsonCache)) / 1024, 2),
-                'specs_cache_kb' => round(strlen(serialize($this->componentSpecsCache)) / 1024, 2),
-                'search_cache_kb' => round(strlen(serialize($this->componentSearchCache)) / 1024, 2)
-            ]
-        ];
-    }
-    
     /**
      * Get caddy specifications by UUID
      * Caddies have a special JSON structure: {"caddies": [...]}
