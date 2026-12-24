@@ -72,6 +72,7 @@ function freshDatabase() {
     $pdo->exec('CREATE TABLE user_permissions (id INTEGER PRIMARY KEY, user_id INT, permission_id INT, created_at TEXT)');
     $pdo->exec('CREATE TABLE user_roles (id INTEGER PRIMARY KEY, user_id INT, role_id INT, assigned_by INT)');
     $pdo->exec('CREATE TABLE auth_tokens (user_id INT)');
+    $pdo->exec('CREATE TABLE notifications (id INTEGER PRIMARY KEY, user_id INT)');
     $pdo->exec('CREATE TABLE password_resets (user_id INT)');
     $pdo->exec('CREATE TABLE inventory_log (user_id INT, component_type TEXT, component_id INT, action TEXT, old_data TEXT, new_data TEXT, notes TEXT,
         ip_address TEXT, user_agent TEXT, created_at TEXT)');

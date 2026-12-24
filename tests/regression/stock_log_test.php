@@ -320,6 +320,7 @@ $pdo->exec('CREATE TABLE permissions (id INTEGER PRIMARY KEY, name TEXT, is_basi
 $pdo->exec('CREATE TABLE role_permissions (role_id INT, permission_id INT, granted INT)');
 $pdo->exec('CREATE TABLE user_permissions (user_id INT, permission_id INT)');
 $pdo->exec('CREATE TABLE auth_tokens (user_id INT)');
+$pdo->exec('CREATE TABLE notifications (id INTEGER PRIMARY KEY, user_id INT)');
 $pdo->exec('CREATE TABLE password_resets (user_id INT, token TEXT, expires_at TEXT, used_at TEXT)');
 $pdo->prepare("INSERT INTO users (id, username, password) VALUES (7, 'boss', ?)")->execute([password_hash('Right-pass1', PASSWORD_BCRYPT, ['cost' => 4])]);
 $pdo->exec('INSERT INTO user_roles (user_id, role_id) VALUES (7, 1)');

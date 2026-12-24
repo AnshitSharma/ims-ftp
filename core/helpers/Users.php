@@ -166,6 +166,10 @@ function revokeUserAccessRows($pdo, $userId) {
 
     $stmt = $pdo->prepare("DELETE FROM auth_tokens WHERE user_id = ?");
     $stmt->execute([$userId]);
+
+    // Their delivery rows, which hold an email address, go with them (ON DELETE CASCADE).
+    $stmt = $pdo->prepare("DELETE FROM notifications WHERE user_id = ?");
+    $stmt->execute([$userId]);
 }
 
 /**

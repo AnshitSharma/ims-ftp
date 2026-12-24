@@ -2243,8 +2243,7 @@ class ServerBuilder {
     public function clearConfigurationComponents($configUuid, $userId) {
         $released = $this->releaseAllComponents($configUuid, $userId, 'Released when the compute platform changed');
 
-        $stmt = $this->pdo->prepare("DELETE FROM config_resources WHERE config_uuid = ?");
-        $stmt->execute([$configUuid]);
+        $this->deleteFromRetiredTable('config_resources', 'config_uuid = ?', [$configUuid]);
         $this->purgeConfigComponentRows($configUuid);
 
         // U-D.3a: the nine JSON columns are gone from this reset with the writers that
@@ -2321,30 +2320,15 @@ class ServerBuilder {
                 $releasedCount += $this->releaseAllComponents($configUuid, $userId, 'Released when the server was deleted');
             }
 
-            // Note: legacy component data lives in JSON columns, no separate table
-            // to delete for that. BUT U-1.5/U-L.2's dual-write tables (config_events,
-            // config_components, config_resources) are real FK children of
-            // server_configurations now that DUAL_WRITE_ENABLED can be 'on' -- this
-            // delete predates that schema and never cleaned them up, which throws an
-            // FK violation on any config that actually picked up dual-write rows.
-            // Order matters: config_resources first (fk_cr_consumer is ON DELETE
-            // RESTRICT against config_components), then config_events and
-            // config_components (both have a real, non-cascading FK to
-            // server_configurations.config_uuid), then the parent row. Harmless
-            // no-ops when the flag was never on for this config.
-            $stmt = $this->pdo->prepare("DELETE FROM config_resources WHERE config_uuid = ?");
-            $stmt->execute([$configUuid]);
+            // config_events and config_components are real, non-cascading FK children
+            // of server_configurations, so they go before the parent row; the retired
+            // config_resources goes first because it points at config_components.
+            $this->deleteFromRetiredTable('config_resources', 'config_uuid = ?', [$configUuid]);
             $stmt = $this->pdo->prepare("DELETE FROM config_events WHERE config_uuid = ?");
             $stmt->execute([$configUuid]);
             $this->purgeConfigComponentRows($configUuid);
 
-            // Delete configuration history if exists
-            try {
-                $stmt = $this->pdo->prepare("DELETE FROM server_configuration_history WHERE config_uuid = ?");
-                $stmt->execute([$configUuid]);
-            } catch (Exception $historyError) {
-                error_log("Could not delete history (table might not exist): " . $historyError->getMessage());
-            }
+            $this->deleteFromRetiredTable('server_configuration_history', 'config_uuid = ?', [$configUuid]);
 
             // The rack placement is a logical FK only (rack_servers has no real
             // constraint against server_configurations), so nothing cascades and
@@ -2445,6 +2429,21 @@ class ServerBuilder {
     }
 
     /**
+     * Clear rows from a table nothing writes any more. Seeder 2026_12_24_010 drops
+     * these tables; until it runs their old rows still block a delete, after it
+     * runs there is nothing to clear.
+     */
+    private function deleteFromRetiredTable($table, $where, array $params) {
+        try {
+            $this->pdo->prepare("DELETE FROM `$table` WHERE $where")->execute($params);
+        } catch (PDOException $e) {
+            if ($e->getCode() !== '42S02') {
+                throw $e;
+            }
+        }
+    }
+
+    /**
      * Delete a config's config_components rows in an FK-safe order.
      *
      * Two things make the obvious `DELETE ... WHERE config_uuid = ?` unsafe:
@@ -2478,11 +2477,11 @@ class ServerBuilder {
 
         $placeholders = implode(',', array_fill(0, count($ids), '?'));
 
-        $stmt = $this->pdo->prepare(
-            "DELETE FROM config_resources
-              WHERE provider_id IN ($placeholders) OR consumer_id IN ($placeholders)"
+        $this->deleteFromRetiredTable(
+            'config_resources',
+            "provider_id IN ($placeholders) OR consumer_id IN ($placeholders)",
+            array_merge($ids, $ids)
         );
-        $stmt->execute(array_merge($ids, $ids));
 
         require_once __DIR__ . '/../config/ConfigComponentRepository.php';
         $repo = new ConfigComponentRepository($this->pdo);
