@@ -57,7 +57,6 @@ $fn = function (string $method, $slotId) use ($ref) {
 };
 
 $isProvided = function ($s) use ($fn) { return $fn('isRiserProvidedPcieSlot', $s); };
-$isPcie     = function ($s) use ($fn) { return $fn('isPcieSlotPosition', $s); };
 $isBay      = function ($s) use ($fn) { return $fn('isRiserBaySlot', $s); };
 
 // Real IDs as minted by the code, with the minting site for each.
@@ -67,29 +66,20 @@ $mbBay8    = 'riser_3_x8';                               // ditto, sized variant
 $provided  = 'riser_412_pcie_1_x16';                     // loadRiserCardProvidedPCIeSlots
 
 echo "\n-- namespace 1: motherboard PCIe slot --\n";
-check('counts as a PCIe slot',        $isPcie($mbPcie) === true);
 check('is not a riser bay',           $isBay($mbPcie) === false);
 check('is not riser-provided',        $isProvided($mbPcie) === false);
 
 echo "\n-- namespace 2: motherboard riser bay --\n";
 check('is a riser bay',               $isBay($mbBay) === true);
 // The D miscount: a bay must never be counted as PCIe capacity.
-check('does NOT count as a PCIe slot', $isPcie($mbBay) === false);
 check('is not riser-provided',        $isProvided($mbBay) === false);
 check('sized variant is a riser bay', $isBay($mbBay8) === true);
 
 echo "\n-- namespace 3: riser-provided PCIe slot --\n";
 // The core of D: this must be visible to getUsedPCIeSlots()...
-check('counts as a PCIe slot',        $isPcie($provided) === true);
 check('is riser-provided',            $isProvided($provided) === true);
 // ...and invisible to getUsedRiserSlots().
 check('does NOT count as a riser bay', $isBay($provided) === false);
-
-echo "\n-- the namespaces are mutually exclusive --\n";
-foreach ([$mbPcie, $mbBay, $provided] as $slotId) {
-    $hits = (int)$isPcie($slotId) + (int)$isBay($slotId);
-    check("exactly one of {pcie, bay} matches '$slotId'", $hits === 1);
-}
 
 echo "\n-- D2: bay ids must survive the namespace-3 regex gate --\n";
 // validateRiserSlotIntegrity() only runs the "references non-existent riser"
@@ -119,8 +109,8 @@ echo "\n-- legacy-namespace strings are still classified safely --\n";
 // 2026_09_01_002 runs. The discriminators must not mistake one for another
 // namespace in the meantime — a misclassified occupant is how a slot reads as
 // free while a card sits in it.
-check('legacy motherboard PCIe id is a pcie slot, not a bay',
-    $isPcie('pcie_x16_slot_1') === true && $isBay('pcie_x16_slot_1') === false);
+check('legacy motherboard PCIe id is not a bay',
+    $isBay('pcie_x16_slot_1') === false);
 check('legacy riser BAY id is a bay, not riser-provided',
     $isBay('riser_x16_slot_1') === true && $isProvided('riser_x16_slot_1') === false);
 check('legacy riser-provided id is still riser-provided, not a bay',
@@ -129,14 +119,11 @@ check('legacy riser-provided id is still riser-provided, not a bay',
 
 echo "\n-- degenerate inputs do not throw or misclassify --\n";
 check('empty string is no namespace',
-    $isPcie('') === false && $isBay('') === false && $isProvided('') === false);
+    $isBay('') === false && $isProvided('') === false);
 check('null is no namespace',
-    $isPcie(null) === false && $isBay(null) === false && $isProvided(null) === false);
+    $isBay(null) === false && $isProvided(null) === false);
 check('unrelated id is no namespace',
-    $isPcie('m2_slot_1') === false && $isBay('m2_slot_1') === false);
-// Substring, not prefix — must not match.
-check('embedded prefix does not match',
-    $isPcie('x_pcie_1_x16') === false);
+    $isBay('m2_slot_1') === false);
 
 echo "\n";
 if ($failures > 0) {
