@@ -167,41 +167,6 @@ class StateMachine
     }
 
     /**
-     * Is $to legal from this unit's current status_v2? Read-only.
-     * inventory_status_transitions carries no permission column, so there's
-     * nothing to check beyond edge existence.
-     *
-     * $inventoryId is the unambiguous identity and is preferred when the caller has
-     * it; it is optional and last so this file can deploy ahead of its callers. [F-22]
-     * @return array{allowed: bool, reason: string}
-     */
-    public static function assertInventoryTransition(PDO $pdo, string $table, string $componentUuid, string $to, ?string $serialNumber = null, ?int $inventoryId = null): array
-    {
-        $unit = self::resolveUnit($pdo, $table, $componentUuid, $serialNumber, $inventoryId);
-        if ($unit['id'] === null) {
-            return ['allowed' => false, 'reason' => $unit['reason']];
-        }
-
-        $stmt = $pdo->prepare("SELECT status_v2 FROM `$table` WHERE ID = ?");
-        $stmt->execute([$unit['id']]);
-        $from = $stmt->fetchColumn();
-        if ($from === false) {
-            return ['allowed' => false, 'reason' => "component not found in $table"];
-        }
-        if ($from === null) {
-            return ['allowed' => false, 'reason' => 'status_v2 not yet populated for this component'];
-        }
-
-        $edgeStmt = $pdo->prepare('SELECT 1 FROM inventory_status_transitions WHERE from_status = ? AND to_status = ?');
-        $edgeStmt->execute([$from, $to]);
-        if ($edgeStmt->fetchColumn() === false) {
-            return ['allowed' => false, 'reason' => "no such transition: $from -> $to"];
-        }
-
-        return ['allowed' => true, 'reason' => 'ok'];
-    }
-
-    /**
      * Write a single unit's status_v2 = $to + mapped legacy Status, in one
      * UPDATE. Does NOT check legality and does NOT touch ServerUUID/Location/
      * RackPosition. General-purpose primitive for callers without their own

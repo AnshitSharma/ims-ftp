@@ -80,22 +80,4 @@ class TicketItemService
         }
     }
 
-    /**
-     * Get ticket item count
-     *
-     * @param int $ticketId Ticket ID
-     * @return int Item count
-     */
-    public function getTicketItemCount($ticketId)
-    {
-        try {
-            $stmt = $this->pdo->prepare("SELECT COUNT(*) FROM ticket_items WHERE ticket_id = ?");
-            $stmt->execute([$ticketId]);
-            return (int)$stmt->fetchColumn();
-        } catch (Exception $e) {
-            error_log("TicketItemService::getTicketItemCount error: " . $e->getMessage());
-            return 0;
-        }
-    }
-    
 }

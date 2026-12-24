@@ -343,28 +343,5 @@ class ServerConfiguration {
         
         return $errors;
     }
-    
-    /**
-     * Save configuration (create or update)
-     */
-    public function save() {
-        $errors = $this->validate();
-        if (!empty($errors)) {
-            throw new Exception("Validation failed: " . implode(", ", $errors));
-        }
-        
-        if (isset($this->data['config_uuid']) && !empty($this->data['config_uuid'])) {
-            // Update existing configuration
-            return $this->update($this->data);
-        } else {
-            // Create new configuration
-            $newConfig = self::create($this->pdo, $this->data);
-            if ($newConfig) {
-                $this->data = $newConfig->getData();
-                return true;
-            }
-            return false;
-        }
-    }
 }
 ?>

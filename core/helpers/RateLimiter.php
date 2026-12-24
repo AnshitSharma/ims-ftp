@@ -85,15 +85,6 @@ class RateLimiter {
     }
 
     /**
-     * Get remaining attempts for a key.
-     */
-    public function remaining(string $key, int $maxAttempts, int $windowSeconds): int {
-        $file = $this->getFilePath($key);
-        $attempts = $this->loadAttempts($file, time(), $windowSeconds);
-        return max(0, $maxAttempts - count($attempts));
-    }
-
-    /**
      * Delete counters nobody has touched for a while. Runs after a successful login;
      * the host has no scheduler. The age must exceed the longest window in use.
      */

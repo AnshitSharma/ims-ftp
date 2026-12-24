@@ -148,10 +148,4 @@ class PlatformSpecIndex
 
         return $data;
     }
-
-    /** Drop the memo. For tests and long-running scripts that rewrite the catalog. */
-    public static function clearCache()
-    {
-        self::$index = null;
-    }
 }

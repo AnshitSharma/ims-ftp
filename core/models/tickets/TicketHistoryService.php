@@ -61,33 +61,6 @@ class TicketHistoryService
     }
 
     /**
-     * Get ticket history
-     *
-     * @param int $ticketId Ticket ID
-     * @return array History entries
-     */
-    public function getTicketHistory($ticketId)
-    {
-        try {
-            $stmt = $this->pdo->prepare("
-                SELECT
-                    h.*,
-                    u.username as changed_by_username,
-                    u.email as changed_by_email
-                FROM ticket_history h
-                LEFT JOIN users u ON h.changed_by = u.id
-                WHERE h.ticket_id = ?
-                ORDER BY h.created_at DESC, h.id DESC
-            ");
-            $stmt->execute([$ticketId]);
-            return $stmt->fetchAll(PDO::FETCH_ASSOC);
-        } catch (Exception $e) {
-            error_log("TicketHistoryService::getTicketHistory error: " . $e->getMessage());
-            return [];
-        }
-    }
-
-    /**
      * Get simplified ticket history (minimal fields for API response)
      *
      * @param int $ticketId Ticket ID

@@ -94,25 +94,10 @@ class SpecRepository
         return $this->index[$componentType][$uuid] ?? null;
     }
 
-    /** Every spec of one type, keyed by uuid. */
-    public function allOfType(string $componentType): array
-    {
-        $this->ensureLoaded($componentType);
-        return $this->index[$componentType] ?? [];
-    }
-
     /** Does this uuid exist for this type? The check validateComponentUuid() needs. */
     public function exists(string $componentType, string $uuid): bool
     {
         return $this->find($componentType, $uuid) !== null;
-    }
-
-    /** Drop the in-memory index. For tests and for after a spec_build. */
-    public function clearCache(): void
-    {
-        $this->index = [];
-        $this->loaded = [];
-        $this->tableUsable = null;
     }
 
     // -------------------------------------------------------------------------------------

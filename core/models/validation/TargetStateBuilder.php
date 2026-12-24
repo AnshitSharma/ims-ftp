@@ -97,16 +97,6 @@ final class TargetStateBuilder
     }
 
     /**
-     * Atomic replace: one resulting TargetState with $oldId absent and
-     * $newRow present — never an intermediate state a rule could observe.
-     */
-    public static function withReplace(TargetState $state, $oldId, array $newRow): TargetState
-    {
-        $without = self::withRemove($state, $oldId, false);
-        return self::withAdd($without, $newRow);
-    }
-
-    /**
      * U-R.8: the full set of live rows that depend on $rowId — a recursive
      * closure over BOTH parent_id children (like withRemove(cascade=true)'s
      * own frontier walk) AND resource-consumer links (any other live row

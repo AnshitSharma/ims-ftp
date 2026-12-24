@@ -244,12 +244,6 @@ class ServerPlatformCatalog
         return $versionName ? trim($name . ' - ' . $versionName) : $name;
     }
 
-    /** The board spec a version carries, as the compatibility engine will see it. */
-    public function boardSpec(array $version)
-    {
-        return $version['system_board'] ?? null;
-    }
-
     /**
      * Does this included part come mounted in the box?
      *

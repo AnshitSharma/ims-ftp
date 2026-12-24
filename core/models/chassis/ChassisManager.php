@@ -158,13 +158,5 @@ class ChassisManager {
             return [];
         }
     }
-    
-    /**
-     * Clear JSON cache (for testing or forced refresh)
-     */
-    public function clearCache() {
-        $this->jsonCache = [];
-        $this->cacheTimestamp = null;
-    }
 }
 ?>

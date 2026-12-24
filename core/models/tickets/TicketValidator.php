@@ -358,16 +358,6 @@ class TicketValidator
         return $this->recordExists('server_configurations', 'config_uuid', $serverUuid);
     }
 
-    private function userExists($userId)
-    {
-        return $this->recordExists('users', 'id', $userId);
-    }
-
-    private function roleExists($roleId)
-    {
-        return $this->recordExists('roles', 'id', $roleId);
-    }
-
     /**
      * Validate separation of duties (cannot approve own ticket)
      *
