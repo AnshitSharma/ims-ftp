@@ -38,6 +38,9 @@ final class DedicatedSlotRule implements RuleInterface
         'ar_slot' => "HPE 'ar' controller",
     ];
 
+    /** The connector kinds that take a drive controller; every other kind takes a network card. */
+    const CONTROLLER_KINDS = ['mini_perc', 'front_perc', 'ar_slot'];
+
     /** @var DataExtractionUtilities */
     private $dataUtils;
 
@@ -66,7 +69,35 @@ final class DedicatedSlotRule implements RuleInterface
         return self::SCOPE_RESOURCE;
     }
 
-    public function evaluate(TargetState $state): RuleResult
+    /**
+     * Every special connector of this build's board and the card in it, for the build page.
+     * A board that declares no map lists only the connectors its cards occupy.
+     *
+     * @return array<int, array{kind:string, label:string, component_type:string, spec_uuid:?string, unit:?int}>
+     */
+    public function connectors(TargetState $state): array
+    {
+        $occupants = $this->occupants($state);
+        $capacities = ($this->declaredCapacities($state) ?? []) + array_fill_keys(array_keys($occupants), 0);
+
+        $out = [];
+        foreach ($capacities as $kind => $capacity) {
+            $cards = $occupants[$kind] ?? [];
+            for ($i = 0; $i < max($capacity, count($cards)); $i++) {
+                $out[] = [
+                    'kind' => $kind,
+                    'label' => self::KIND_LABELS[$kind] ?? $kind,
+                    'component_type' => in_array($kind, self::CONTROLLER_KINDS, true) ? 'hbacard' : 'nic',
+                    'spec_uuid' => $cards[$i]['spec_uuid'] ?? null,
+                    'unit' => isset($cards[$i]['id']) ? (int)$cards[$i]['id'] : null,
+                ];
+            }
+        }
+        return $out;
+    }
+
+    /** @return array<string, array<int, array{model:string, spec_uuid:string, id:mixed}>> cards by connector kind */
+    private function occupants(TargetState $state): array
     {
         $occupants = [];
         foreach (['nic', 'hbacard'] as $type) {
@@ -83,10 +114,18 @@ final class DedicatedSlotRule implements RuleInterface
                 }
                 $kind = SlotPlanner::dedicatedSlotKind($spec);
                 if ($kind !== null) {
-                    $occupants[$kind][] = $spec['model'] ?? $specUuid;
+                    $occupants[$kind][] = ['model' => $spec['model'] ?? $specUuid, 'spec_uuid' => $specUuid, 'id' => $component['id'] ?? null];
                 }
             }
         }
+        return $occupants;
+    }
+
+    public function evaluate(TargetState $state): RuleResult
+    {
+        $occupants = array_map(function (array $cards) {
+            return array_column($cards, 'model');
+        }, $this->occupants($state));
 
         if (empty($occupants)) {
             return new RuleResult($this->id(), $this->severity(), true, 'No dedicated-connector cards');

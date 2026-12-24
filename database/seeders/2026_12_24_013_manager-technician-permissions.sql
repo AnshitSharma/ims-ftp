@@ -10,13 +10,15 @@
     Neither: any delete; taking parts or a platform out of a server; taking servers, devices or enclosures
       out of a rack; retiring a server; changing users, roles, locations or Request Types. They raise a
       Request, or ask an admin.
+    Three early status moves (draft to building, building to validating, validated to building) asked for
+      server.edit, which now also means taking parts out. They ask for server.transition like the other moves.
   Affected tables: role_permissions (rows of these two roles only), permissions (two new names if missing,
-    and one description)
+    and one description), config_status_transitions (the permission of those three moves)
   Related feature: Access Control
   Other roles do not change. Permission names that do not exist here are skipped, so if the cable
     seeder (2026_09_30_001) runs after this one, run this file again.
   Idempotent: running it again leaves the same rows.
-  Undo: restore role_permissions from the backup. Rows of permissions may stay.
+  Undo: restore role_permissions and config_status_transitions from the backup. Rows of permissions may stay.
   Block comments only, so the file still runs if pasting collapses it onto one line.
 */
 
@@ -27,6 +29,10 @@ INSERT IGNORE INTO permissions (name, display_name, description, category, is_ba
 UPDATE permissions
    SET description = 'Delete racks, and take servers, devices and enclosures out of them'
  WHERE name = 'rack.delete';
+
+UPDATE config_status_transitions
+   SET required_permission = 'server.transition'
+ WHERE required_permission = 'server.edit';
 
 START TRANSACTION;
 

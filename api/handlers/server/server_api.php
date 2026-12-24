@@ -1608,7 +1608,8 @@ function handleGetConfiguration($serverBuilder, $user) {
                 'slots' => [
                     'pcie' => $slotTracking['pcie'],
                     'riser' => $slotTracking['riser'],
-                    'm2' => $slotTracking['m2']
+                    'm2' => $slotTracking['m2'],
+                    'dedicated' => $slotTracking['dedicated'] ?? []
                 ],
                 'network' => $networkConfig,
                 'storage_connectivity' => $storageConnectivity,
@@ -2708,6 +2709,10 @@ function handleGetAvailableComponents($user) {
     if (empty($componentType)) {
         send_json_response(0, 1, 400, "Component type is required");
     }
+    $types = array_keys($GLOBALS['_serverComponentTableMap']);
+    if (!in_array($componentType, $types, true)) {
+        send_json_response(0, 1, 400, "Invalid component type. Must be one of: " . implode(', ', $types));
+    }
 
     try {
         // Continue with existing component listing logic
@@ -2785,7 +2790,7 @@ function handleValidateConfiguration($serverBuilder, $user) {
             $stmt = $pdo->prepare("
                 UPDATE server_configurations
                 SET validation_results = ?,
-                    updated_at = NOW()
+                    updated_at = updated_at -- checking a build does not change it
                 WHERE config_uuid = ?
             ");
             $stmt->execute([
@@ -2950,57 +2955,29 @@ function getConfigurationStatusText($statusCode) {
  * Helper function to get available components
  */
 function getAvailableComponents($pdo, $componentType, $availableOnly = true, $limit = 50) {
-    $tableMap = $GLOBALS['_serverComponentTableMap'];
-    
-    if (!isset($tableMap[$componentType])) {
-        return [];
-    }
-    
-    $table = $tableMap[$componentType];
-    $whereClause = $availableOnly ? "WHERE Status = 1" : "WHERE Status IN (1, 2)";
-    
-    try {
-        $stmt = $pdo->prepare("
-            SELECT * FROM $table 
-            $whereClause 
-            ORDER BY Status ASC, SerialNumber ASC 
-            LIMIT ?
-        ");
-        $stmt->execute([$limit]);
-        return $stmt->fetchAll(PDO::FETCH_ASSOC);
-    } catch (Exception $e) {
-        error_log("Error getting available components for $componentType: " . $e->getMessage());
-        return [];
-    }
+    $table = $GLOBALS['_serverComponentTableMap'][$componentType];
+    $status = $availableOnly ? 'Status = 1' : 'Status IN (1, 2)';
+
+    $stmt = $pdo->prepare("SELECT * FROM $table WHERE $status AND " . SchemaHelper::stockOnly($pdo, $table) . "
+                            ORDER BY Status ASC, SerialNumber ASC LIMIT ?");
+    $stmt->execute([$limit]);
+    return $stmt->fetchAll(PDO::FETCH_ASSOC);
 }
 
 /**
  * Helper function to get component count
  */
 function getComponentCount($pdo, $componentType) {
-    $tableMap = $GLOBALS['_serverComponentTableMap'];
-    
-    if (!isset($tableMap[$componentType])) {
-        return ['total' => 0, 'available' => 0, 'in_use' => 0, 'failed' => 0];
-    }
-    
-    $table = $tableMap[$componentType];
-    
-    try {
-        $stmt = $pdo->prepare("
-            SELECT 
-                COUNT(*) as total,
-                SUM(CASE WHEN Status = 1 THEN 1 ELSE 0 END) as available,
-                SUM(CASE WHEN Status = 2 THEN 1 ELSE 0 END) as in_use,
-                SUM(CASE WHEN Status = 0 THEN 1 ELSE 0 END) as failed
-            FROM $table
-            WHERE " . SchemaHelper::stockOnly($pdo, $table));
-        $stmt->execute();
-        return $stmt->fetch(PDO::FETCH_ASSOC);
-    } catch (Exception $e) {
-        error_log("Error getting component count for $componentType: " . $e->getMessage());
-        return ['total' => 0, 'available' => 0, 'in_use' => 0, 'failed' => 0];
-    }
+    $table = $GLOBALS['_serverComponentTableMap'][$componentType];
+
+    return $pdo->query("
+        SELECT
+            COUNT(*) as total,
+            COALESCE(SUM(Status = 1), 0) as available,
+            COALESCE(SUM(Status = 2), 0) as in_use,
+            COALESCE(SUM(Status = 0), 0) as failed
+        FROM $table
+        WHERE " . SchemaHelper::stockOnly($pdo, $table))->fetch(PDO::FETCH_ASSOC);
 }
 
 /**

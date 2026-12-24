@@ -1284,7 +1284,7 @@ class ServerBuilder {
     }
 
     /**
-     * The PCIe, riser and M.2 slots of a build, all read from the engine's own ledger
+     * The PCIe, riser and M.2 slots and special connectors of a build, all read from the engine's own ledger
      * (TargetState over ResourceCatalog), so the page cannot disagree with the add path.
      * An error key means the ledger could not be read; BuildAffordances then fails open.
      */
@@ -1294,6 +1294,7 @@ class ServerBuilder {
             $pcieAvailability = $this->slotLedger($state, 'pcie_slot');
             $riserAvailability = $this->slotLedger($state, 'riser_slot');
             $m2Availability = $this->placeM2Drives($state)['slots'];
+            require_once __DIR__ . '/../validation/rules/DedicatedSlotRule.php';
 
             // Build unified slot tracking response
             $result = [
@@ -1327,7 +1328,9 @@ class ServerBuilder {
                     'total_count' => 0,
                     'used_count' => 0,
                     'available_count' => 0
-                ]
+                ],
+                // rNDC, OCP 3.0, PERC Mini...: connectors of the board that are not PCIe slots.
+                'dedicated' => (new DedicatedSlotRule($this->dataUtils))->connectors($state)
             ];
 
             // Calculate PCIe slot counts
@@ -2262,7 +2265,7 @@ class ServerBuilder {
                 $stmt->execute($params);
                 $released += $stmt->rowCount();
             } catch (\Throwable $e) {
-                if ($table === 'serverplatforminventory') {
+                if ($table === 'serverplatforminventory' && $e->getCode() === '42S02') {
                     // Seeder 2026_08_25_002 not applied yet on this database.
                     error_log('releaseAllComponents: skipping ' . $table . ' - ' . $e->getMessage());
                     continue;

@@ -101,6 +101,14 @@ class ModelSearch
         $types = $type !== null ? [$type] : array_keys(ComponentSpecPaths::getAll());
 
         foreach ($types as $componentType) {
+            // Without a type every file is a candidate, and looking for the text is
+            // far cheaper than decoding a file that cannot hold the model.
+            if ($type === null) {
+                $raw = @file_get_contents(ComponentSpecPaths::getPath($componentType));
+                if ($raw !== false && strpos($raw, $specUuid) === false) {
+                    continue;
+                }
+            }
             foreach (self::recordsFor($componentType) as $record) {
                 if ($record['spec_uuid'] === $specUuid) {
                     $rows = [$record];

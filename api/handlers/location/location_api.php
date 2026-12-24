@@ -119,10 +119,12 @@ function locationShape(array $r) {
  * probed first and failures are swallowed per table: a count is a nicety, and
  * an unmigrated inventory table must not take down the Locations page.
  *
+ * @param string|null $locationUuid count only this one
  * @return array location_uuid => ['racks'=>int,'servers'=>int,'components'=>int]
  */
-function locationObjectCounts($pdo) {
+function locationObjectCounts($pdo, $locationUuid = null) {
     $counts = [];
+    $where = $locationUuid === null ? 'location_uuid IS NOT NULL' : 'location_uuid = ' . $pdo->quote($locationUuid);
 
     $bump = function (&$counts, $uuid, $key, $n) {
         if (empty($uuid)) {
@@ -137,7 +139,7 @@ function locationObjectCounts($pdo) {
     if (SchemaHelper::hasColumn($pdo, 'racks', 'location_uuid')) {
         try {
             $q = $pdo->query("SELECT location_uuid, COUNT(*) AS c FROM racks
-                               WHERE location_uuid IS NOT NULL GROUP BY location_uuid");
+                               WHERE {$where} GROUP BY location_uuid");
             foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {
                 $bump($counts, $row['location_uuid'], 'racks', $row['c']);
             }
@@ -149,7 +151,7 @@ function locationObjectCounts($pdo) {
     if (SchemaHelper::hasColumn($pdo, 'server_configurations', 'location_uuid')) {
         try {
             $q = $pdo->query("SELECT location_uuid, COUNT(*) AS c FROM server_configurations
-                               WHERE location_uuid IS NOT NULL GROUP BY location_uuid");
+                               WHERE {$where} GROUP BY location_uuid");
             foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {
                 $bump($counts, $row['location_uuid'], 'servers', $row['c']);
             }
@@ -158,14 +160,16 @@ function locationObjectCounts($pdo) {
         }
     }
 
+    // One look at the table list instead of two probes per table.
+    $tables = $pdo->query("SHOW TABLES LIKE '%inventory'")->fetchAll(PDO::FETCH_COLUMN);
     foreach (LocationResolver::COMPONENT_TYPES as $type) {
         $table = $type . 'inventory';
-        if (!SchemaHelper::hasTable($pdo, $table) || !SchemaHelper::hasColumn($pdo, $table, 'location_uuid')) {
+        if (!in_array($table, $tables, true)) {
             continue;
         }
         try {
             $q = $pdo->query("SELECT location_uuid, COUNT(*) AS c FROM `{$table}`
-                               WHERE location_uuid IS NOT NULL AND " . SchemaHelper::stockOnly($pdo, $table) . "
+                               WHERE {$where} AND " . SchemaHelper::stockOnly($pdo, $table) . "
                                GROUP BY location_uuid");
             foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {
                 $bump($counts, $row['location_uuid'], 'components', $row['c']);
@@ -254,8 +258,8 @@ function handleLocationGet($pdo, $user) {
             send_json_response(0, 1, 404, "Location not found");
         }
 
-        $counts = locationObjectCounts($pdo);
-        $c = $counts[$locationUuid] ?? ['racks' => 0, 'servers' => 0, 'components' => 0];
+        $counts = locationObjectCounts($pdo, $row['location_uuid']);
+        $c = $counts[$row['location_uuid']] ?? ['racks' => 0, 'servers' => 0, 'components' => 0];
 
         $location = locationShape($row);
         $location['racks_count']      = $c['racks'];
@@ -693,8 +697,8 @@ function handleLocationDelete($pdo, $user) {
 
         // Counted AFTER the reassignment and inside the same transaction, so what
         // is counted is what the delete is about to face.
-        $counts = locationObjectCounts($pdo);
-        $c = $counts[$locationUuid] ?? ['racks' => 0, 'servers' => 0, 'components' => 0];
+        $counts = locationObjectCounts($pdo, $existing['location_uuid']);
+        $c = $counts[$existing['location_uuid']] ?? ['racks' => 0, 'servers' => 0, 'components' => 0];
         $total = $c['racks'] + $c['servers'] + $c['components'];
 
         if ($total > 0) {

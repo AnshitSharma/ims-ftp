@@ -64,6 +64,9 @@ function handleSearchOperations($operation, $user) {
             if (trim($specUuid) === '') {
                 send_json_response(0, 1, 400, "uuid is required");
             }
+            if ($type !== null && $type !== '' && !in_array($type, VALID_COMPONENT_TYPES, true)) {
+                send_json_response(0, 1, 400, "Unknown component type: $type");
+            }
 
             $modelSearchFile = __DIR__ . '/../../../core/models/components/ModelSearch.php';
             if (!is_readable($modelSearchFile)) {

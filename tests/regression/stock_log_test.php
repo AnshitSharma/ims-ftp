@@ -267,7 +267,7 @@ $pdo->commit();
 $log = fresh();
 check('clearing a server records its parts too', count($log) === 1 && $log[0]['component_id'] == 33 && strpos($log[0]['notes'], 'BDC-STO-000005') !== false);
 
-foreach (['platform_uuid', 'platform_version_uuid', 'platform_name'] as $column) { $pdo->exec("ALTER TABLE server_configurations ADD $column TEXT"); }
+foreach (['platform_uuid', 'platform_version_uuid', 'platform_name', 'serial_number'] as $column) { $pdo->exec("ALTER TABLE server_configurations ADD $column TEXT"); }
 $retire = function ($config, $virtual, $to = 'retired') use ($pdo) {
     $pdo->exec("UPDATE storageinventory SET Status = 2, ServerUUID = '$config' WHERE ID = 5");
     $pdo->exec("UPDATE server_configurations SET platform_name = 'Box' WHERE config_uuid = '$config'");
@@ -282,6 +282,23 @@ check('retiring one returns them to stock', $retire('conf-5', false) == ['s' => 
 $log = fresh();
 check('and the log says why', count($log) === 1 && strpos($log[0]['notes'], 'server was retired') !== false);
 check('a virtual build keeps its design', $retire('conf-5', true)['p'] === 'Box');
+
+$serial = function () { return rows("SELECT serial_number n FROM server_configurations WHERE config_uuid = 'conf-5'")[0]['n']; };
+$pdo->exec("UPDATE server_configurations SET serial_number = 'OWN' WHERE config_uuid = 'conf-5'");
+$pdo->exec("INSERT INTO rack_servers VALUES ('conf-5', 'rack', 30, 2, NULL, NULL, NULL), ('conf-6', 'rack', 32, 2, NULL, NULL, NULL)");
+fresh('server_movements');
+$retire('conf-5', false);
+$moves = fresh('server_movements');
+check('a retired server leaves its rack, and the move is recorded', !rows("SELECT 1 FROM rack_servers WHERE config_uuid = 'conf-5'")
+    && count($moves) === 1 && $moves[0]['from_start_u'] == 30 && $moves[0]['to_rack_uuid'] === null && $moves[0]['reason'] === 'Server retired');
+check('no other server does', count(rows("SELECT 1 FROM rack_servers WHERE config_uuid = 'conf-6'")) === 1);
+check('it keeps a serial of its own', $serial() === 'OWN');
+$pdo->exec("INSERT INTO serverplatforminventory (ID, UUID, SerialNumber, Status, ServerUUID) VALUES (9, 'box', 'OWN', 2, 'conf-5')");
+$retire('conf-5', false);
+$box = rows('SELECT Status s, ServerUUID u, SerialNumber n FROM serverplatforminventory WHERE ID = 9')[0];
+check('a serial it shares with its box stays with the box only', $serial() === null && $box == ['s' => 1, 'u' => null, 'n' => 'OWN']);
+$pdo->exec("DELETE FROM rack_servers");
+$pdo->exec("DELETE FROM serverplatforminventory WHERE ID = 9");
 $pdo->exec('UPDATE storageinventory SET Status = 1, ServerUUID = NULL WHERE ID = 5');
 fresh();
 
@@ -360,6 +377,8 @@ check('without the password', strpos(json_encode($row), 'Secret-pass1') === fals
 check('a refused create writes none', users('create', ['username' => 'anna', 'email' => 'b@example.invalid', 'password' => 'Secret-pass1']) === 400 && !fresh());
 check('editing a user', users('update', ['user_id' => $anna, 'status' => 'inactive']) === 200 && ($row = $one('User updated')) && strpos($row['notes'], 'status: active -> inactive') !== false);
 check('editing nothing writes none', users('update', ['user_id' => $anna, 'status' => 'inactive']) === 200 && !fresh());
+check('a user that does not exist is not updated', users('update', ['user_id' => 999, 'status' => 'inactive']) === 404 && !fresh());
+check('an id is a whole number', users('get', ['user_id' => $anna . 'abc']) === 400 && users('get', ['user_id' => $anna]) === 200);
 check('deleting a user', users('delete', ['user_id' => $anna]) === 200 && ($row = $one('User deleted')) && strpos($row['notes'], 'anna') !== false);
 
 foreach (['boss', 'nobody-here', 'boss:unknown', 'nobody-here:unknown'] as $name) { (new RateLimiter())->clear("login-fail:$name"); }

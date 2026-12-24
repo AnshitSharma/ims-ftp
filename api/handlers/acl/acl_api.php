@@ -23,6 +23,13 @@ function handleACLOperations($operation, $user) {
                 send_json_response(0, 1, 400, "User ID is required");
             }
 
+            if (!is_scalar($targetUserId) || !ctype_digit((string)$targetUserId)) {
+                send_json_response(0, 1, 400, "User ID must be a whole number");
+            }
+            if (!getUserById($pdo, (int)$targetUserId)) {
+                send_json_response(0, 1, 404, "User not found");
+            }
+
             $permissions = getUserPermissions($pdo, $targetUserId);
             $roles = getUserRoles($pdo, $targetUserId);
 
@@ -45,6 +52,9 @@ function handleACLOperations($operation, $user) {
                 send_json_response(0, 1, 400, "User ID must be a whole number");
             }
             $targetUserId = (int)$targetUserId;
+            if (!getUserById($pdo, $targetUserId)) {
+                send_json_response(0, 1, 404, "User not found");
+            }
 
             // Same two rules as everywhere else: not on a more senior account, and not
             // a permission the actor does not hold.
@@ -152,12 +162,16 @@ function handleACLOperations($operation, $user) {
             $stmt = $pdo->query($sql);
             $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
+            // scope_type is NOT NULL and empty on a global grant.
             $scoped = [];
+            $global = [];
             foreach ($rows as $row) {
                 $isScoped = ($hasExpires && $row['expires_at'] !== null)
-                         || ($hasScope && $row['scope_type'] !== null);
+                         || ($hasScope && (string)$row['scope_type'] !== '');
                 if ($isScoped) {
                     $scoped[] = $row;
+                } else {
+                    $global[] = $row;
                 }
             }
 
@@ -166,7 +180,8 @@ function handleACLOperations($operation, $user) {
                 'grants'              => $scoped,
                 'total'               => count($scoped),
                 'all_rows'            => count($rows),
-                'global_direct_grants' => count($rows) - count($scoped),
+                'global_direct_grants' => count($global),
+                'global_grants'       => $global,
             ]);
             break;
 

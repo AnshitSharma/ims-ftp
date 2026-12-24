@@ -65,11 +65,17 @@ switch ($operation) {
     case 'get_user_permissions':
         // Users can view their own permissions, admins can view any user's permissions
         $requestedUserId = $_GET['user_id'] ?? $_POST['user_id'] ?? $user['id'];
+        if (!is_scalar($requestedUserId) || !ctype_digit((string)$requestedUserId)) {
+            send_json_response(0, 1, 400, "User ID must be a whole number");
+        }
         
         // If requesting another user's permissions, need admin access
         if ($requestedUserId != $user['id']) {
             if (!hasPermission($pdo, 'users.view', $user['id'])) {
                 send_json_response(0, 1, 403, "You don't have permission to view other users' permissions");
+            }
+            if (!getUserById($pdo, (int)$requestedUserId)) {
+                send_json_response(0, 1, 404, "User not found");
             }
         }
         

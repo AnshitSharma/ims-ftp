@@ -3,6 +3,7 @@
 require_once __DIR__ . '/BaseCommand.php';
 require_once __DIR__ . '/../state/StateMachine.php';
 require_once __DIR__ . '/../validation/Trigger.php';
+require_once __DIR__ . '/../rack/ServerRelocation.php';
 
 /**
  * TransitionStatusCommand — the command-layer strangler over
@@ -48,8 +49,10 @@ require_once __DIR__ . '/../validation/Trigger.php';
  * status_v2='allocated' (the state-machine vocabulary's "reserved but not
  * yet running" value) now that the config itself is finalized.
  *
- * Retiring a real server returns everything in it to stock, the box included,
- * in the same transaction. A virtual build holds no units and keeps its design.
+ * Retiring a real server takes it out of its rack and returns everything in it
+ * to stock, the box included, in the same transaction. A serial number the server
+ * shares with its box stays with the box, so a new server can be built on it.
+ * A virtual build holds no units and keeps its design.
  */
 final class TransitionStatusCommand extends BaseCommand
 {
@@ -173,6 +176,28 @@ final class TransitionStatusCommand extends BaseCommand
         return $current;
     }
 
+    private function takeOutOfUse(PDO $pdo): void
+    {
+        $racked = $pdo->prepare('SELECT 1 FROM rack_servers WHERE config_uuid = ?');
+        $racked->execute([$this->configUuid]);
+        if ($racked->fetchColumn()) {
+            $out = ServerRelocation::unrack($pdo, $this->configUuid, ['user_id' => $this->actor, 'reason' => 'Server retired']);
+            if (!$out['success']) {
+                throw new CommandFailed('unrack_failed', $out['message'], $out['code']);
+            }
+        }
+
+        // Before the parts go: this reads which box is still in the server.
+        $pdo->prepare('UPDATE server_configurations
+                          SET platform_uuid = NULL, platform_version_uuid = NULL, platform_name = NULL,
+                              serial_number = CASE WHEN serial_number IN
+                                  (SELECT SerialNumber FROM serverplatforminventory WHERE ServerUUID = ?)
+                                  THEN NULL ELSE serial_number END
+                        WHERE config_uuid = ?')->execute([$this->configUuid, $this->configUuid]);
+        (new ServerBuilder($pdo))->clearConfigurationComponents(
+            $this->configUuid, $this->actor, 'Returned to stock when the server was retired');
+    }
+
     protected function apply(PDO $pdo, TargetState $target): void
     {
         StateMachine::applyConfigTransition($pdo, $this->configUuid, $this->toStatus, $this->actor);
@@ -187,11 +212,7 @@ final class TransitionStatusCommand extends BaseCommand
         }
 
         if ($this->toStatus === 'retired' && !$this->isVirtual) {
-            (new ServerBuilder($pdo))->clearConfigurationComponents(
-                $this->configUuid, $this->actor, 'Returned to stock when the server was retired');
-            $pdo->prepare('UPDATE server_configurations
-                              SET platform_uuid = NULL, platform_version_uuid = NULL, platform_name = NULL
-                            WHERE config_uuid = ?')->execute([$this->configUuid]);
+            $this->takeOutOfUse($pdo);
             return;
         }
 

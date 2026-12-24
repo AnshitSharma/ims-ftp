@@ -12,6 +12,7 @@
  *
  *   PCIe slots (board + riser-provided, minus socket-gated)  ServerBuilder::getSlotTracking()
  *   Riser bays                                               ServerBuilder::getSlotTracking()
+ *   Special connectors (rNDC, OCP 3.0, PERC Mini...)         ServerBuilder::getSlotTracking()
  *   Which NIC cages accept an SFP                            NICPortTracker
  *   Storage form factors                                     DataExtractionUtilities
  *
@@ -102,7 +103,7 @@ class BuildAffordances {
             'PCIe slot'
         );
         foreach (self::PCIE_CONSUMERS as $type) {
-            $options[$type] = $pcieOption;
+            $options[$type] = $this->withConnectors($pcieOption, $type, $slotTracking['dedicated'] ?? []);
         }
 
         $options['sfp'] = $this->sfpOption($networkConfig, $components);
@@ -187,6 +188,27 @@ class BuildAffordances {
         }
 
         return $this->option(true, true, $gate, $capacity);
+    }
+
+    /**
+     * A network card or controller can also sit in a special connector of the board,
+     * so full (or no) PCIe slots do not close the type while one of those is free.
+     */
+    private function withConnectors(array $option, $type, array $connectors) {
+        $own = array_filter($connectors, static function ($connector) use ($type) {
+            return $connector['component_type'] === $type;
+        });
+        if (!$own || $option['can_add']) {
+            return $option;
+        }
+        $free = array_filter($own, static function ($connector) {
+            return $connector['unit'] === null;
+        });
+        if ($free) {
+            return $this->option(true, true, 'dedicated_slot', $option['capacity']);
+        }
+        return $this->option(true, false, $option['gate'], $option['capacity'],
+            $option['reason'] ?? implode(', ', array_column($own, 'label')) . ' in use');
     }
 
     /**

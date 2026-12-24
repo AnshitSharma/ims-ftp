@@ -185,8 +185,11 @@ function handleUserOperations($operation, $user) {
 
             // Only what changes is checked, so an account with an older value can still be edited.
             $before = getUserById($pdo, $targetUserId);
+            if (!$before) {
+                send_json_response(0, 1, 404, "User not found");
+            }
             $problem = userFieldProblem(array_filter($updateData, function ($value, $field) use ($before) {
-                return !$before || (string)$value !== (string)($before[$field] ?? '');
+                return (string)$value !== (string)($before[$field] ?? '');
             }, ARRAY_FILTER_USE_BOTH));
             if ($problem !== null) {
                 send_json_response(0, 1, 400, $problem);
@@ -194,9 +197,9 @@ function handleUserOperations($operation, $user) {
             $success = updateUser($pdo, $targetUserId, $updateData);
 
             if ($success) {
-                $new = $before ? array_filter($updateData, function ($value, $field) use ($before) {
+                $new = array_filter($updateData, function ($value, $field) use ($before) {
                     return (string)$value !== (string)$before[$field];
-                }, ARRAY_FILTER_USE_BOTH) : [];
+                }, ARRAY_FILTER_USE_BOTH);
                 if ($new) {
                     $old = array_intersect_key($before, $new);
                     $parts = [];
@@ -396,7 +399,7 @@ function handleUserOperations($operation, $user) {
                 send_json_response(0, 1, 400, "User ID is required");
             }
 
-            $userData = getUserById($pdo, $targetUserId);
+            $userData = getUserById($pdo, requireUserId($targetUserId));
 
             if ($userData) {
                 send_json_response(1, 1, 200, "User retrieved successfully", ['user' => $userData]);

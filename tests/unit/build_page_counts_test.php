@@ -2,7 +2,8 @@
 /**
  * build_page_counts_test.php — the slots, M.2 sockets and drive bays the build page shows are the
  * ones the engine counts. Real catalogue, ServerBuilder on an in-memory SQLite database.
- * Covers IMS-DUP-001 and IMS-DUP-004. Exit 0 = all pass.
+ * Also: the board's special connectors (rNDC, PERC Mini...) are reported, and a free one keeps its
+ * card type on offer when no PCIe slot is. Covers IMS-DUP-001 and IMS-DUP-004. Exit 0 = all pass.
  */
 
 error_reporting(E_ALL & ~E_DEPRECATED);
@@ -137,6 +138,33 @@ check('before a CPU is in, the CPU 1 slots are offered, as the planner fills the
 $riser = ['risercard', ComponentDataService::getInstance()->allSpecUuids('risercard')[0]];
 [$slots] = page([['motherboard', model('motherboard', 'e3f4a5b6')], $riser + [2 => 'riser_1_x16'], $riser + [2 => 'riser_9_x16']]);
 check('a riser in a bay the board lacks takes no bay', $slots['riser']['used_count'] === 1 && $slots['riser']['available_count'] === 1);
+
+echo "-- special connectors --\n";
+$r630 = null;
+foreach (array_merge(ComponentDataService::getInstance()->allSpecUuids('motherboard'), array_keys(PlatformSpecIndex::load()['motherboard'])) as $id) {
+    if (isset($specs->getMotherboardByUUID($id)['dedicated_slots']['rndc'])) { $r630 = ['motherboard', $id]; break; }
+}
+$rndc = ['nic', model('nic', '3b81e5ca')];
+$perc = ['hbacard', model('hbacard', 'a28949ae')];
+$offer = function ($type, array $slots, array $components = ['motherboard' => [[]]]) use ($pdo) {
+    $slots['pcie'] = ['success' => true, 'total_count' => 1, 'used_count' => 1, 'available_count' => 0] + $slots['pcie'];
+    $options = (new BuildAffordances($pdo))->forConfiguration('x', $components, $slots, []);
+    return [$options[$type]['available'], $options[$type]['can_add']];
+};
+[$slots] = page([$r630]);
+check('a Dell board shows its rNDC and PERC Mini connectors, free', array_column($slots['dedicated'], 'unit', 'kind') === ['rndc' => null, 'mini_perc' => null]
+    && array_column($slots['dedicated'], 'component_type') === ['nic', 'hbacard']);
+check('with every PCIe slot taken, both card types can still be added', $offer('nic', $slots) === [true, true] && $offer('hbacard', $slots) === [true, true]);
+check('an ordinary PCIe card cannot', $offer('pciecard', $slots) === [true, false]);
+[$slots] = page([$r630, $rndc]);
+check('the rNDC sits in its connector, not in a PCIe slot', $slots['dedicated'][0]['spec_uuid'] === $rndc[1] && $slots['dedicated'][0]['unit'] > 0 && $slots['pcie']['used_count'] === 0);
+check('then no second network card, while the controller can be added', $offer('nic', $slots) === [true, false] && $offer('hbacard', $slots) === [true, true]);
+[$slots] = page([$r630, $rndc, $perc]);
+check('both connectors taken', count(array_filter(array_column($slots['dedicated'], 'unit'))) === 2 && $offer('hbacard', $slots) === [true, false]);
+[$slots] = page([$board, $rndc]);
+check('a card the board has no connector for is still shown', count($slots['dedicated']) === 1 && $slots['dedicated'][0]['spec_uuid'] === $rndc[1]);
+[$slots] = page([$board]);
+check('a board without special connectors shows none', $slots['dedicated'] === []);
 
 echo "\n" . ($fails === 0 ? "ALL PASS\n" : "$fails FAILURE(S)\n");
 exit($fails === 0 ? 0 : 1);
