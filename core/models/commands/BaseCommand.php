@@ -5,6 +5,10 @@ require_once __DIR__ . '/../validation/TargetStateBuilder.php';
 require_once __DIR__ . '/../validation/ValidationEngine.php';
 require_once __DIR__ . '/../validation/Verdict.php';
 require_once __DIR__ . '/../state/StateGuard.php';
+require_once __DIR__ . '/../validation/SlotPlanner.php';
+require_once __DIR__ . '/../server/ServerBuilder.php';
+require_once __DIR__ . '/../shared/DataExtractionUtilities.php';
+require_once __DIR__ . '/../location/LocationResolver.php';
 require_once __DIR__ . '/../../helpers/ActivityLog.php';
 
 /*
@@ -355,6 +359,80 @@ abstract class BaseCommand
         $stmt = $this->pdo->prepare("SELECT SerialNumber FROM `{$row['inventory_table']}` WHERE ID = ?");
         $stmt->execute([$row['inventory_id']]);
         return $stmt->fetchColumn() === $serial;
+    }
+
+    /**
+     * Lock the stock unit to install: the one named by id, else by serial, else the
+     * best free one of the model. Free units come first, then in-use, then failed,
+     * so a defective unit is never picked over good stock; among equals, one already
+     * at the server's site wins (a preference, never a filter). LIMIT 1 keeps
+     * FOR UPDATE from locking every unit of the model.
+     *
+     * @return array{table:string, data:array}|null
+     */
+    protected function lockUnit(string $componentType, string $modelUuid, ?int $unitId, ?string $serialNumber): ?array
+    {
+        $table = (new ServerBuilder($this->pdo))->getComponentInventoryTable($componentType);
+        $where = 'UUID = ?';
+        $params = [$modelUuid];
+        $pick = '';
+
+        if ($unitId !== null) {
+            $where .= ' AND ID = ?';
+            $params[] = $unitId;
+        } elseif ($serialNumber !== null) {
+            $where .= ' AND SerialNumber = ?';
+            $params[] = $serialNumber;
+        } else {
+            $site = LocationResolver::preferredUnitLocation($this->pdo, $table, $this->configUuid);
+            $pick = 'ORDER BY (Status = 1) DESC, (Status = 2) DESC, '
+                . ($site !== null ? '(location_uuid = ?) DESC, ' : '') . 'ID ASC LIMIT 1';
+            if ($site !== null) {
+                $params[] = $site;
+            }
+        }
+
+        $stmt = $this->pdo->prepare("
+            SELECT ID, UUID, SerialNumber, Status, ServerUUID, Location, RackPosition
+            FROM `$table` WHERE $where $pick FOR UPDATE
+        ");
+        $stmt->execute($params);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $row ? ['table' => $table, 'data' => $row] : null;
+    }
+
+    /**
+     * The build that holds this unit, or null. The live config_components row is the
+     * authority: {type}inventory.Status and ServerUUID drift, a live row does not. A
+     * removed row is not live, so taking a unit out and putting it back works. The
+     * type is part of the lookup because one serverplatform unit legitimately backs
+     * both a motherboard row and a chassis row.
+     */
+    protected function unitHolder(string $table, int $unitId, string $componentType): ?string
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT config_uuid FROM config_components
+              WHERE inventory_table = ? AND inventory_id = ? AND component_type = ?
+                AND removed_at IS NULL
+              LIMIT 1'
+        );
+        $stmt->execute([$table, $unitId, $componentType]);
+        $holder = $stmt->fetchColumn();
+        return $holder === false ? null : (string)$holder;
+    }
+
+    /** Catalogue entry of a card that can take a slot; null for other types or an unknown model. */
+    protected static function slotCardSpec(string $componentType, string $modelUuid): ?array
+    {
+        $dataUtils = new DataExtractionUtilities();
+        switch ($componentType) {
+            case 'nic':       $spec = $dataUtils->getNICByUUID($modelUuid); break;
+            case 'hbacard':   $spec = $dataUtils->getHBACardByUUID($modelUuid); break;
+            case 'pciecard':  $spec = $dataUtils->getPCIeCardByUUID($modelUuid); break;
+            case 'risercard': $spec = $dataUtils->getRiserCardByUUID($modelUuid); break;
+            default:          return null;
+        }
+        return is_array($spec) ? $spec : null;
     }
 
     /** @return int server_configurations.revision for this command's config, read fresh after apply(). */

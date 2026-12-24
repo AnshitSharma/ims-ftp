@@ -49,6 +49,17 @@ final class SlotPlanner
     }
 
     /**
+     * What a card takes: a riser bay for a riser, else a PCIe slot. The subtype test
+     * covers a pciecard row still labelled 'Riser Card' from before the types split.
+     */
+    public static function resourceFor(string $componentType, array $spec): string
+    {
+        return $componentType === 'risercard' || ($spec['component_subtype'] ?? null) === 'Riser Card'
+            ? 'riser_slot'
+            : 'pcie_slot';
+    }
+
+    /**
      * The dedicated connector a card sits in instead of a PCIe slot, or null for a
      * standard PCIe card (dedicated-slot-cards, 2026-10-07).
      *
