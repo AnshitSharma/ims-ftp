@@ -2,7 +2,6 @@
 
 require_once __DIR__ . '/../components/ComponentDataService.php';
 require_once __DIR__ . '/../shared/DataExtractionUtilities.php';
-require_once __DIR__ . '/ServerState.php';
 
 /**
  * PcieLaneBudgetValidator
@@ -147,106 +146,6 @@ class PcieLaneBudgetValidator
             'requested'       => $requested,
             'available_lanes' => $available,
         ];
-    }
-
-    /**
-     * Total PCIe lane budget of the server.
-     * Sum of each CPU's pcie_lanes, plus motherboard chipset_pcie_lanes if any.
-     */
-    public function computeLaneBudget(array $configData): int
-    {
-        $total = 0;
-        // U-D.3b: the CPU list comes from config_components rows via ServerState's typed
-        // accessor. Per-entry quantity is 1 on the rows side (one row per physical unit)
-        // where legacy could carry a single quantity=N entry, so the multiply below is
-        // now usually x1 -- the TOTAL is the same either way, which is all this sums.
-        $state = ServerState::fromConfigData($configData, $this->pdo);
-
-        // CPUs
-        foreach ($state->getCpus() as $cpu) {
-            if (empty($cpu['component_uuid'])) continue;
-            $specs = $this->dataUtils->getCPUByUUID($cpu['component_uuid']);
-            if ($specs && isset($specs['pcie_lanes'])) {
-                $qty = max(1, (int)($cpu['quantity'] ?? 1));
-                $total += (int)$specs['pcie_lanes'] * $qty;
-            }
-        }
-
-        // Motherboard chipset lanes: the chipset_pcie_lanes key is absent from every
-        // ims-data motherboard spec, so this currently adds nothing. The guard keeps
-        // it forward-compatible if data is added, but a correct model must treat
-        // chipset lanes as sharing a narrow CPU/DMI uplink rather than pooling them
-        // into this single fungible budget (tracked under H4 / TP-1B). [TP-1A]
-        $mbUuid = $configData['motherboard_uuid'] ?? null;
-        if (!empty($mbUuid)) {
-            $mbSpecs = $this->componentDataService->getComponentSpecifications('motherboard', $mbUuid);
-            if ($mbSpecs && isset($mbSpecs['chipset_pcie_lanes'])) {
-                $total += (int)$mbSpecs['chipset_pcie_lanes'];
-            }
-        }
-
-        return $total;
-    }
-
-    /**
-     * Lanes already consumed by installed NIC / HBA / PCIe card / storage.
-     */
-    public function computeLanesUsed(array $configData): int
-    {
-        $used = 0;
-        // U-D.3b: every list below comes from config_components rows via ServerState's
-        // typed accessors, replacing four per-column json_decodes.
-        $state = ServerState::fromConfigData($configData, $this->pdo);
-
-        $walkType = function (array $entries, $type) use (&$used) {
-            foreach ($entries as $entry) {
-                if (empty($entry['component_uuid'])) continue;
-                $specs = $this->componentDataService->getComponentSpecifications($type, $entry['component_uuid']);
-                $qty = max(1, (int)($entry['quantity'] ?? 1));
-                $used += $this->extractLaneCount($specs ?? []) * $qty;
-            }
-        };
-
-        foreach ($state->getNics() as $nic) {
-            if (empty($nic['component_uuid'])) continue;
-            // Onboard NICs share motherboard lanes; not counted against expansion budget.
-            // The rows side marks them via ConfigReadRouter's source_type; the belt-and-
-            // braces prefix test is the same one line 101 above already applies.
-            if (($nic['source_type'] ?? '') === 'onboard'
-                || strpos((string)$nic['component_uuid'], 'onboard-') === 0) continue;
-            // The inline 'specifications' blob the legacy nic_config carried is gone --
-            // rows store identity, not specs. ComponentDataService is the only spec
-            // authority anyway, and this was already the fallback for every entry that
-            // lacked the blob.
-            $specs = $this->componentDataService->getComponentSpecifications('nic', $nic['component_uuid']);
-            $qty = max(1, (int)($nic['quantity'] ?? 1));
-            $used += $this->extractLaneCount($specs ?? []) * $qty;
-        }
-
-        $walkType($state->getHbas(), 'hbacard');
-        $walkType($state->getPcieCards(), 'pciecard');
-
-        // Storage: only count NVMe (PCIe) storage. SAS/SATA don't consume PCIe lanes directly.
-        {
-            foreach ($state->getStorage() as $entry) {
-                if (empty($entry['component_uuid'])) continue;
-                $specs = $this->componentDataService->getComponentSpecifications('storage', $entry['component_uuid']);
-                if (!$specs) continue;
-                $interface = (string)($specs['interface'] ?? '');
-                if (stripos($interface, 'pcie') === false && stripos($interface, 'nvme') === false) continue;
-                // BUGFIX (TP-1C): M.2 NVMe drives use dedicated motherboard M.2 slots
-                // (with their own chipset lanes), NOT the shared PCIe expansion-lane
-                // budget. StorageConnectionValidator excludes them; this validator
-                // must too, otherwise an M.2 add inflates the system budget here and
-                // causes a false "lane budget exceeded".
-                $formFactor = strtolower((string)($specs['form_factor'] ?? ''));
-                if (strpos($formFactor, 'm.2') !== false || strpos($formFactor, 'm2') !== false) continue;
-                $qty = max(1, (int)($entry['quantity'] ?? 1));
-                $used += $this->extractLaneCount($specs) * $qty;
-            }
-        }
-
-        return $used;
     }
 
     /**

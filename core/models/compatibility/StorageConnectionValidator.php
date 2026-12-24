@@ -1710,33 +1710,4 @@ class StorageConnectionValidator {
         return $usedSlots;
     }
 
-    /**
-     * Get detailed M.2/U.2 slot usage information
-     * UNIFIED: Delegates to UnifiedSlotTracker
-     *
-     * @param string|array $configUuidOrComponents Either configUuid (string) or existingComponents array (legacy)
-     * @return array Slot usage statistics
-     */
-    public function getNvmeSlotUsage($configUuidOrComponents) {
-        // Check if it's a configUuid (string) or legacy existingComponents (array)
-        if (is_string($configUuidOrComponents)) {
-            // New unified approach - delegate to UnifiedSlotTracker
-            return $this->slotTracker->getNvmeSlotUsage($configUuidOrComponents);
-        } else {
-            // Legacy fallback - keep old behavior for backward compatibility
-            return [
-                'm2' => [
-                    'total' => $this->countTotalM2SlotsLegacy($configUuidOrComponents),
-                    'used' => $this->countUsedM2SlotsLegacy($configUuidOrComponents),
-                    'available' => max(0, $this->countTotalM2SlotsLegacy($configUuidOrComponents) - $this->countUsedM2SlotsLegacy($configUuidOrComponents))
-                ],
-                'u2' => [
-                    'total' => $this->countTotalU2Slots($configUuidOrComponents),
-                    'used' => $this->countUsedU2Slots($configUuidOrComponents),
-                    'available' => max(0, $this->countTotalU2Slots($configUuidOrComponents) - $this->countUsedU2Slots($configUuidOrComponents))
-                ]
-            ];
-        }
-    }
-
 }

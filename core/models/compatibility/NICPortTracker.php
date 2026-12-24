@@ -4,13 +4,12 @@
  *
  * Stateless calculator for tracking NIC port assignments and SFP compatibility.
  *
- * Data Source: config_components rows, read through ServerState / ConfigReadRouter
+ * Data Source: config_components rows, read through ConfigReadRouter
  *              (U-D.3b; was server_configurations.sfp_configuration + nic_config)
  * Purpose: Track which SFPs are assigned to which NIC ports
  */
 
 require_once(__DIR__ . '/../components/ComponentDataService.php');
-require_once(__DIR__ . '/ServerState.php');
 
 class NICPortTracker {
     private $pdo;
@@ -254,98 +253,6 @@ class NICPortTracker {
         }
 
         return 0.0;
-    }
-
-    /**
-     * Resolve port count and type for onboard NICs by querying nicinventory + parent motherboard.
-     * Used as fallback when ComponentDataService cannot find specs for synthetic onboard UUIDs
-     * like "onboard-4f8e6c3d-1" which are generated at runtime and not present in NIC JSON files.
-     *
-     * @param string $nicUuid Onboard NIC UUID (e.g., "onboard-4f8e6c3d-1")
-     * @return array|null ['ports' => int, 'port_type' => string] or null on failure
-     */
-    private function resolveOnboardNicSpecs($nicUuid) {
-        try {
-            // Step 1: Query nicinventory for onboard NIC record
-            $stmt = $this->pdo->prepare(
-                "SELECT SourceType, ParentComponentUUID, OnboardNICIndex FROM nicinventory WHERE UUID = ? LIMIT 1"
-            );
-            $stmt->execute([$nicUuid]);
-            $nicRow = $stmt->fetch(PDO::FETCH_ASSOC);
-
-            if (!$nicRow) {
-                // No nicinventory record: a Compatibility Bench build's onboard port,
-                // which is a config row only. Its cage comes straight off the board spec.
-                require_once __DIR__ . '/../config/ResourceCatalog.php';
-                $virtualSpec = method_exists('ResourceCatalog', 'virtualOnboardNicSpec')
-                    ? ResourceCatalog::virtualOnboardNicSpec((string)$nicUuid)
-                    : null;
-                if (is_array($virtualSpec) && isset($virtualSpec['ports'])) {
-                    return [
-                        'ports'     => (int)$virtualSpec['ports'],
-                        'port_type' => $virtualSpec['connector'] ?? $virtualSpec['port_type'] ?? 'SFP+',
-                    ];
-                }
-
-                error_log("NICPortTracker::resolveOnboardNicSpecs: No nicinventory record found for $nicUuid");
-                return null;
-            }
-
-            if ($nicRow['SourceType'] !== 'onboard') {
-                error_log("NICPortTracker::resolveOnboardNicSpecs: NIC $nicUuid is not onboard type (SourceType: {$nicRow['SourceType']})");
-                return null;
-            }
-
-            if (empty($nicRow['ParentComponentUUID'])) {
-                error_log("NICPortTracker::resolveOnboardNicSpecs: No ParentComponentUUID for $nicUuid");
-                return null;
-            }
-
-            // Step 2: Get motherboard specs from JSON
-            $mbUuid = $nicRow['ParentComponentUUID'];
-            $mbSpecs = $this->componentDataService->findComponentByUuid('motherboard', $mbUuid);
-
-            if (!$mbSpecs) {
-                error_log("NICPortTracker::resolveOnboardNicSpecs: Motherboard specs not found for UUID $mbUuid");
-                return null;
-            }
-
-            // Step 3: Get onboard NIC specs from motherboard
-            $onboardIndex = (int)($nicRow['OnboardNICIndex'] ?? 1);
-
-            // Try multiple possible paths in the motherboard spec
-            $onboardNics = $mbSpecs['networking']['onboard_nics'] ??
-                          $mbSpecs['onboard_nics'] ??
-                          [];
-
-            if (empty($onboardNics)) {
-                error_log("NICPortTracker::resolveOnboardNicSpecs: No onboard_nics found in motherboard spec for $mbUuid");
-                return null;
-            }
-
-            $nicSpec = $onboardNics[$onboardIndex - 1] ?? null;
-
-            if (!$nicSpec) {
-                error_log("NICPortTracker::resolveOnboardNicSpecs: OnboardNICIndex $onboardIndex not found in motherboard spec (available: " . count($onboardNics) . ")");
-                return null;
-            }
-
-            if (!isset($nicSpec['ports'])) {
-                error_log("NICPortTracker::resolveOnboardNicSpecs: 'ports' field not found in onboard NIC spec at index $onboardIndex");
-                return null;
-            }
-
-            $portType = $nicSpec['connector'] ?? $nicSpec['port_type'] ?? 'SFP+';
-
-            return [
-                'ports'     => (int)$nicSpec['ports'],
-                'port_type' => $portType,
-            ];
-
-        } catch (Exception $e) {
-            error_log("NICPortTracker::resolveOnboardNicSpecs exception for $nicUuid: " . $e->getMessage() . " (Code: " . $e->getCode() . ")");
-            return null;
-        }
     }
 
 }
