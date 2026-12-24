@@ -1541,6 +1541,15 @@ function handleGetConfiguration($serverBuilder, $user) {
         // the UI cannot resolve them on its own -- see getMotherboardSpecForConfig().
         $motherboardSpec = $serverBuilder->getMotherboardSpecForConfig($configUuid);
 
+        // The chassis's too, for the same reason: a platform's chassis is not in the
+        // chassis catalog.
+        $chassisSpec = null;
+        if (!empty($details['components']['chassis'][0]['uuid'])) {
+            require_once __DIR__ . '/../../../core/models/chassis/ChassisManager.php';
+            $found = (new ChassisManager())->loadChassisSpecsByUUID($details['components']['chassis'][0]['uuid']);
+            $chassisSpec = !empty($found['found']) ? $found['specifications'] : null;
+        }
+
         // Which component types this build can currently accept, so the builder
         // offers a type only where the hardware actually has a place for it.
         // Reuses the structures computed above rather than recomputing them.
@@ -1609,7 +1618,8 @@ function handleGetConfiguration($serverBuilder, $user) {
                 ],
                 'network' => $networkConfig,
                 'storage_connectivity' => $storageConnectivity,
-                'motherboard_spec' => $motherboardSpec
+                'motherboard_spec' => $motherboardSpec,
+                'chassis_spec' => $chassisSpec
             ],
             'component_options' => $componentOptions,
             // Current, never stored: see ValidateConfigService::current().
