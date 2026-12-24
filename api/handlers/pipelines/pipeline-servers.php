@@ -101,10 +101,22 @@ try {
         ];
     }
 
+    // Which status can follow which, so the form offers only moves that can work.
+    // Left out when it cannot be read: the form then offers every status.
+    $moves = [];
+    try {
+        foreach ($pdo->query('SELECT from_status, to_status FROM config_status_transitions') as $edge) {
+            $moves[$edge['from_status']][] = $edge['to_status'];
+        }
+    } catch (Exception $e) {
+        error_log("pipeline-servers status moves: " . $e->getMessage());
+    }
+
     send_json_response(true, true, 200, "Servers retrieved successfully", [
         'servers' => $servers,
         'total' => $total,
         'truncated' => $total > count($servers),
+        'status_moves' => $moves ?: null,
     ]);
 } catch (Exception $e) {
     error_log("pipeline-servers error: " . $e->getMessage());

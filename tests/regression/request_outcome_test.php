@@ -240,5 +240,45 @@ $pdo->beginTransaction();
 $pdo->rollBack();
 check('a placement reads it with one', $locked >= 1 && $again === $found, json_encode([$again, $locked]));
 
+echo "-- PIPE-025, PIPE-041: who is told, and who may take a step --\n";
+$pdo->exec("
+CREATE TABLE notifications (id INTEGER PRIMARY KEY, user_id INT, event TEXT, ticket_id INT, actor_user_id INT, title TEXT, body TEXT, link TEXT);
+CREATE TABLE notification_deliveries (id INTEGER PRIMARY KEY);
+CREATE TABLE user_notification_prefs (user_id INT, email_enabled INT, teams_enabled INT);");
+foreach (['notifications', 'notification_deliveries', 'user_notification_prefs'] as $table) {
+    $GLOBALS['_schema_table_cache'][$table] = true;
+}
+if (!function_exists('userHasRole')) {
+    function userHasRole($pdo, $userId, $role) { return (int)$userId === 1 && $role === 'admin'; }
+}
+$told = function ($id) use ($pdo) {
+    return $pdo->query("SELECT event || ':' || user_id FROM notifications WHERE ticket_id = $id ORDER BY id")->fetchAll(PDO::FETCH_COLUMN);
+};
+$id = request(false);
+$pdo->exec("UPDATE ticket_stage_progress SET assigned_to_user_id = NULL, assigned_to_role_id = 3 WHERE id = " . ($id * 10 + 1));
+$manager->cancelPipeline($id, 1, 'no');
+check('a cancel tells the requester and the step owner', $told($id) === ['pipeline_cancelled:2', 'pipeline_cancelled:4'], json_encode($told($id)));
+$id = request(false);
+$pdo->exec("UPDATE ticket_stage_progress SET assigned_to_user_id = 2 WHERE id = " . ($id * 10 + 1));
+$manager->cancelPipeline($id, 1, 'no');
+check('somebody who is both hears once', $told($id) === ['pipeline_cancelled:2'], json_encode($told($id)));
+$id = request(false);
+$pdo->exec("INSERT INTO ticket_stage_progress (id,ticket_id,name,position,status,assigned_to_user_id) VALUES (" . ($id * 10 + 2) . ",$id,'Three',3,'pending',1)");
+$manager->reassignStage($id, $id * 10 + 2, 'user', 4, 1);
+check('a waiting step is reassigned quietly', $told($id) === [], json_encode($told($id)));
+$manager->reassignStage($id, $id * 10 + 1, 'user', 4, 1);
+check('the step in hand is not', $told($id) === ['stage_reassigned:4'], json_encode($told($id)));
+$id = request(false);
+$pdo->exec("UPDATE ticket_stage_progress SET assigned_to_user_id = NULL, assigned_to_role_id = 2, effect_type = 'execute_request' WHERE id = " . ($id * 10 + 1));
+$pdo->exec("UPDATE ticket_actions SET payload = '{\"config_uuid\":\"none\",\"fields\":{\"notes\":\"x\"}}' WHERE ticket_id = $id");
+$pdo->exec("UPDATE tickets SET created_by = 1 WHERE id = $id");
+$r = $manager->claimStage($id, $id * 10 + 1, 1, true);
+check('the requester cannot take the step that approves it', !$r['success'] && strpos($r['errors'][0], 'own request') !== false, json_encode($r));
+$pdo->exec("UPDATE tickets SET created_by = 2 WHERE id = $id");
+$r = $manager->claimStage($id, $id * 10 + 1, 1, true);
+check('another admin can', $r['success'], json_encode($r));
+$r = $manager->completeStage($id, $id * 10 + 1, 1, null, true);
+check('a failed approval tells the requester', !$r['success'] && $told($id) === ['execution_failed:2'], json_encode([$r['errors'], $told($id)]));
+
 echo $fails === 0 ? "ALL PASS\n" : "$fails FAILED\n";
 exit($fails === 0 ? 0 : 1);

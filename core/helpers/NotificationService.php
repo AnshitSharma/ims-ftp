@@ -79,6 +79,7 @@ class NotificationService
      *
      * @param string $event      stage_activated | stage_reassigned | pipeline_completed
      *                           | pipeline_rejected | pipeline_cancelled | prerequisite_resolved
+     *                           | execution_failed
      * @param int    $ticketId
      * @param int[]  $recipientIds
      * @param int    $actorId    never notified about their own action
@@ -124,6 +125,11 @@ class NotificationService
                 case 'pipeline_rejected':
                     $title = "Request $number was rejected";
                     $body = "$name was rejected at the step $step$byText.$reason";
+                    break;
+                case 'execution_failed':
+                    $title = "Request $number: an approval did not go through";
+                    $body = "$name was approved$byText, but the work could not be done, so nothing was changed. "
+                        . "The request is still open.$reason";
                     break;
                 case 'pipeline_cancelled':
                     $title = "Request $number was cancelled";

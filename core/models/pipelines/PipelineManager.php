@@ -613,6 +613,15 @@ class PipelineManager
                 $this->pdo->rollBack();
                 return ['success' => false, 'errors' => ['Only an admin or super admin can take a step that performs work']];
             }
+            // Same for the person who raised it: they may not approve it, so
+            // their claim would only keep the other admins out.
+            if (($stage['effect_type'] ?? null) === PipelineConfig::EFFECT_EXECUTE_REQUEST) {
+                $refusal = $this->approverRefusal($ticketId, $userId);
+                if ($refusal !== null) {
+                    $this->pdo->rollBack();
+                    return ['success' => false, 'errors' => [$refusal]];
+                }
+            }
 
             $this->pdo->prepare("
                 UPDATE ticket_stage_progress
@@ -845,7 +854,10 @@ class PipelineManager
             $this->pdo->prepare("UPDATE tickets SET updated_at = NOW() WHERE id = ?")->execute([$ticketId]);
 
             $this->historyService->logHistory($ticketId, 'stage_reassigned', $stage['name'], "$assigneeType:$assigneeId", $userId, "Reassigned stage '{$stage['name']}'");
-            $this->notifyStageOwners('stage_reassigned', $ticketId, $userCol, $roleCol, $userId, ['step' => $stage['name']]);
+            // A step still waiting its turn tells its owner when it starts.
+            if ($stage['status'] === 'active') {
+                $this->notifyStageOwners('stage_reassigned', $ticketId, $userCol, $roleCol, $userId, ['step' => $stage['name']]);
+            }
 
             $this->pdo->commit();
             return ['success' => true, 'errors' => []];
@@ -901,6 +913,13 @@ class PipelineManager
 
             $performed = $this->executedSummaries($ticketId);
 
+            $stmt = $this->pdo->prepare("
+                SELECT assigned_to_user_id, assigned_to_role_id, claimed_by_user_id
+                FROM ticket_stage_progress WHERE ticket_id = ? AND status = 'active'
+            ");
+            $stmt->execute([$ticketId]);
+            $active = $stmt->fetch(PDO::FETCH_ASSOC);
+
             // Mark any active stage as skipped
             $this->pdo->prepare("
                 UPDATE ticket_stage_progress SET status = 'skipped', updated_at = NOW()
@@ -919,6 +938,19 @@ class PipelineManager
 
             $this->historyService->logHistory($ticketId, 'pipeline_cancelled', $ticket['status'], 'cancelled', $userId, ($reason ?: 'Pipeline cancelled') . self::alreadyDone($performed));
             $this->notifyRequester('pipeline_cancelled', $ticketId, $userId, ['reason' => $reason]);
+            // Whoever had the step in hand should stop working on it. The
+            // requester was told above, so they are left out here.
+            if ($active) {
+                $this->notifyStageOwners(
+                    'pipeline_cancelled',
+                    $ticketId,
+                    $active['claimed_by_user_id'] ?: $active['assigned_to_user_id'],
+                    $active['assigned_to_role_id'],
+                    $userId,
+                    ['reason' => $reason],
+                    (int)$ticket['created_by']
+                );
+            }
 
             // A withdrawn prerequisite stops freezing its parent — there is
             // nothing left to wait for. Not a bypass: the parent still needs
@@ -2375,6 +2407,7 @@ class PipelineManager
             $userId,
             "Approval rolled back — nothing was changed. $where failed: $message"
         );
+        $this->notifyRequester('execution_failed', $ticketId, $userId, ['reason' => $message]);
     }
 
     private function applyStageEffect($ticketId, $stage, $userId)
@@ -2659,7 +2692,7 @@ class PipelineManager
      * an event. Like logHistory(), called inside the event's open transaction, so
      * a rollback takes the notification with it.
      */
-    private function notifyStageOwners($event, $ticketId, $ownerUserId, $ownerRoleId, $actorId, array $extra = [])
+    private function notifyStageOwners($event, $ticketId, $ownerUserId, $ownerRoleId, $actorId, array $extra = [], $exceptUserId = 0)
     {
         if (!$this->loadNotifications()) {
             return;
@@ -2668,7 +2701,7 @@ class PipelineManager
             $this->pdo,
             $event,
             $ticketId,
-            NotificationService::stageOwnerIds($this->pdo, $ownerUserId, $ownerRoleId),
+            array_diff(NotificationService::stageOwnerIds($this->pdo, $ownerUserId, $ownerRoleId), [$exceptUserId]),
             $actorId,
             $extra
         );
