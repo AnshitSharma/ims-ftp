@@ -82,11 +82,22 @@ function handleDashboardOperations($operation, $user) {
             [$where, $bindings] = buildInventoryLogFilters($filterParams);
             $whereSql = $where ? ('WHERE ' . implode(' AND ', $where)) : '';
 
+            // Server rows carry the server's name, for the servers server-list-configs would show this user.
+            $serverJoin = "LEFT JOIN server_configurations sc ON il.component_type = 'server' AND sc.id = il.component_id"
+                . (SchemaHelper::hasColumn($pdo, 'server_configurations', 'is_sandbox') ? ' AND sc.is_sandbox = 0' : '');
+            if (!hasPermission($pdo, 'server.view', $user['id'])) {
+                $serverJoin .= ' AND 1 = 0';
+            } elseif (!hasPermission($pdo, 'server.view_all', $user['id'])) {
+                $serverJoin .= ' AND sc.created_by = ' . (int)$user['id'];
+            }
+
             $stmt = $pdo->prepare("
                 SELECT il.id, il.user_id, u.username, il.component_type, il.component_id,
-                       il.action, il.notes, il.ip_address, il.created_at
+                       il.action, il.notes, il.ip_address, il.created_at,
+                       sc.server_name, sc.config_uuid AS server_uuid
                 FROM inventory_log il
                 LEFT JOIN users u ON il.user_id = u.id
+                $serverJoin
                 $whereSql
                 ORDER BY il.created_at DESC
                 LIMIT :limit OFFSET :offset

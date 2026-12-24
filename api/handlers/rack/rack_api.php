@@ -217,8 +217,9 @@ function handleRackList($pdo, $user) {
         $usedByRack = [];
         $gapsByRack = [];
         foreach ($racks as $r) {
-            $usedByRack[$r['rack_uuid']] = RackPlacement::usedU($pdo, $r['rack_uuid']);
-            $gapsByRack[$r['rack_uuid']] = RackPlacement::freeIntervals($pdo, $r['rack_uuid'], (int)$r['total_u']);
+            $occupancy = RackPlacement::occupancy($pdo, $r['rack_uuid']);
+            $usedByRack[$r['rack_uuid']] = RackPlacement::usedU($pdo, $r['rack_uuid'], $occupancy);
+            $gapsByRack[$r['rack_uuid']] = RackPlacement::freeIntervals($pdo, $r['rack_uuid'], (int)$r['total_u'], $occupancy);
         }
 
         // location_uuid / floor arrive with seeder 2026_08_26_003 and the

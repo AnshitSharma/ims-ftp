@@ -329,11 +329,13 @@ class RackPlacement
      * many sleds they hold. rack-list and rack-get both report occupancy from
      * this; summing u_height across rack_servers (as they did before enclosures
      * existed) would count an FX2s four times over.
+     *
+     * $occupancy: the rack's occupancy() when the caller has already read it.
      */
-    public static function usedU($pdo, $rackUuid)
+    public static function usedU($pdo, $rackUuid, ?array $occupancy = null)
     {
         $covered = [];
-        foreach (self::occupancy($pdo, $rackUuid) as $item) {
+        foreach ($occupancy ?? self::occupancy($pdo, $rackUuid) as $item) {
             for ($u = $item['start_u']; $u <= $item['end_u']; $u++) {
                 $covered[$u] = true;
             }
@@ -352,7 +354,7 @@ class RackPlacement
      *
      * @return array<int, array{start_u:int, end_u:int, u:int}>
      */
-    public static function freeIntervals($pdo, $rackUuid, $totalU)
+    public static function freeIntervals($pdo, $rackUuid, $totalU, ?array $occupancy = null)
     {
         $totalU = (int)$totalU;
         if ($totalU < 1) {
@@ -360,7 +362,7 @@ class RackPlacement
         }
 
         $covered = [];
-        foreach (self::occupancy($pdo, $rackUuid) as $item) {
+        foreach ($occupancy ?? self::occupancy($pdo, $rackUuid) as $item) {
             for ($u = $item['start_u']; $u <= $item['end_u']; $u++) {
                 $covered[$u] = true;
             }
