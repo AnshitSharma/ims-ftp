@@ -125,7 +125,6 @@ if (!$jwtSecret) {
     throw new RuntimeException('JWT_SECRET not configured in environment');
 }
 define('JWT_SECRET_KEY', $jwtSecret);
-define('JWT_ALGORITHM', getenv('JWT_ALGORITHM') ?: 'HS256');
 define('JWT_EXPIRY_HOURS', (float)(getenv('JWT_EXPIRY_HOURS') ?: 24));
 define('JWT_ISSUER', getenv('JWT_ISSUER') ?: 'bdc-ims-api');
 define('JWT_AUDIENCE', getenv('JWT_AUDIENCE') ?: 'bdc-ims-client');
