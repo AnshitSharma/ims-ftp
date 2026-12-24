@@ -469,92 +469,11 @@ class ComponentDataService {
      */
     public function validateComponentUuid($componentType, $uuid) {
         try {
-            error_log("ComponentDataService::validateComponentUuid called with type=$componentType, uuid=$uuid");
-
-            // Boards and chassis owned by a compute platform live in the platform
-            // file. They are real, catalogued specs -- rule 1 (never bypass UUID
-            // validation) is satisfied by finding them, not by skipping the check.
-            if ($this->findPlatformOwnedSpec($componentType, $uuid) !== null) {
+            if (is_string($uuid) && $this->findComponentByUuid($componentType, $uuid) !== null) {
                 return true;
             }
-
-            $jsonData = $this->loadJsonData($componentType);
-            error_log("JSON data loaded successfully for $componentType");
-
-            // Handle caddy JSON structure: {"caddies": [...]}
-            if ($componentType === 'caddy' && isset($jsonData['caddies'])) {
-                error_log("Processing caddy JSON structure, found " . count($jsonData['caddies']) . " caddies");
-                foreach ($jsonData['caddies'] as $index => $caddy) {
-                    $caddyUuid = $caddy['uuid'] ?? 'NO_UUID';
-                    error_log("Checking caddy[$index]: uuid=$caddyUuid vs search=$uuid");
-                    if (isset($caddy['uuid']) && $caddy['uuid'] === $uuid) {
-                        error_log("UUID validation SUCCESS: $uuid found in caddy JSON at index $index");
-                        return true;
-                    }
-                }
-                error_log("UUID validation FAILED: $uuid not found in caddy JSON (searched " . count($jsonData['caddies']) . " items)");
-                return false;
-            }
-
-            // Handle chassis JSON structure: chassis_specifications -> manufacturers -> series -> models
-            if ($componentType === 'chassis' && isset($jsonData['chassis_specifications']['manufacturers'])) {
-                error_log("Processing chassis JSON structure");
-                foreach ($jsonData['chassis_specifications']['manufacturers'] as $manufacturer) {
-                    if (isset($manufacturer['series'])) {
-                        foreach ($manufacturer['series'] as $series) {
-                            if (isset($series['models'])) {
-                                foreach ($series['models'] as $model) {
-                                    $modelUuid = $this->getOrGenerateUuid($model, $componentType);
-                                    if ($modelUuid === $uuid) {
-                                        error_log("UUID validation SUCCESS: $uuid found in chassis JSON");
-                                        return true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                error_log("UUID validation FAILED: $uuid not found in chassis JSON");
-                return false;
-            }
-
-            // Handle NIC and SFP JSON structure: [...{brand, series: [{name, models: [...]}]}]
-            if ($componentType === 'nic' || $componentType === 'sfp') {
-                foreach ($jsonData as $brand) {
-                    if (isset($brand['series'])) {
-                        foreach ($brand['series'] as $series) {
-                            if (isset($series['models'])) {
-                                foreach ($series['models'] as $model) {
-                                    $modelUuid = $this->getOrGenerateUuid($model, $componentType);
-                                    if ($modelUuid === $uuid) {
-                                        error_log("UUID validation SUCCESS: $uuid found in $componentType JSON");
-                                        return true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                error_log("UUID validation FAILED: $uuid not found in $componentType JSON");
-                return false;
-            }
-
-            // Handle standard brand/models structure (cpu, motherboard, storage, ram)
-            foreach ($jsonData as $brand) {
-                if (isset($brand['models'])) {
-                    foreach ($brand['models'] as $model) {
-                        $modelUuid = $this->getOrGenerateUuid($model, $componentType);
-                        if ($modelUuid === $uuid) {
-                            error_log("UUID validation SUCCESS: $uuid found in $componentType JSON");
-                            return true;
-                        }
-                    }
-                }
-            }
-
-            error_log("UUID validation FAILED: $uuid not found in $componentType JSON");
+            error_log('UUID validation FAILED: ' . (is_string($uuid) ? $uuid : gettype($uuid)) . " not found in $componentType JSON");
             return false;
-
         } catch (Exception $e) {
             error_log("UUID validation ERROR for $componentType: " . $e->getMessage());
             return false;
@@ -819,75 +738,6 @@ class ComponentDataService {
         }
         
         return true;
-    }
-
-    /**
-     * Get caddy specifications by UUID
-     * Caddies have a special JSON structure: {"caddies": [...]}
-     *
-     * @param string $uuid Caddy UUID
-     * @return array|null Caddy specifications or null if not found
-     */
-    public function getCaddyByUuid($uuid) {
-        try {
-            $jsonData = $this->loadJsonData('caddy');
-
-            if (!isset($jsonData['caddies'])) {
-                error_log("getCaddyByUuid: Invalid caddy JSON structure - 'caddies' key not found");
-                return null;
-            }
-
-            foreach ($jsonData['caddies'] as $caddy) {
-                if (isset($caddy['uuid']) && $caddy['uuid'] === $uuid) {
-                    return $caddy;
-                }
-            }
-
-            return null;
-
-        } catch (Exception $e) {
-            error_log("getCaddyByUuid error: " . $e->getMessage());
-            return null;
-        }
-    }
-
-    /**
-     * Filter NVMe adapter cards from PCIe card list
-     *
-     * @param array $pcieCards Array of PCIe card records from existing components
-     * @return array Array of NVMe adapter specifications
-     */
-    public function filterNvmeAdapters($pcieCards) {
-        $nvmeAdapters = [];
-
-        if (empty($pcieCards) || !is_array($pcieCards)) {
-            return $nvmeAdapters;
-        }
-
-        foreach ($pcieCards as $card) {
-            $cardUuid = $card['component_uuid'] ?? null;
-            if (!$cardUuid) {
-                continue;
-            }
-
-            // Get card specifications from JSON
-            $cardSpecs = $this->findComponentByUuid('pciecard', $cardUuid);
-            if (!$cardSpecs) {
-                continue;
-            }
-
-            // Check if this is an NVMe adapter
-            $componentSubtype = $cardSpecs['component_subtype'] ?? '';
-            if ($componentSubtype === 'NVMe Adaptor') {
-                $nvmeAdapters[] = [
-                    'uuid' => $cardUuid,
-                    'specs' => $cardSpecs,
-                    'quantity' => $card['quantity'] ?? 1
-                ];
-            }
-        }
-
-        return $nvmeAdapters;
     }
 
 }

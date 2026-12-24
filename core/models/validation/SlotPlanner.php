@@ -92,7 +92,7 @@ final class SlotPlanner
      *
      * A board pcie_slot row carries cpu_socket only when the catalogue declares one
      * (SR645, R730, R750xs today); a slot wired to socket 2 is dead on a one-CPU build.
-     * getPcieSlotLedger() already hid such slots from the slot list while the planner
+     * ServerBuilder::slotLedger() already hid such slots from the slot list while the planner
      * still saved cards into them. A build with no CPU yet counts as one: every build
      * ends with at least one, so the CPU 1 slots stay usable while a draft is assembled.
      *

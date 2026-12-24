@@ -72,8 +72,7 @@ final class StorageM2CapacityRule implements RuleInterface
         $m2Count = 0;
         foreach ($state->byType('storage') as $storage) {
             $spec = $this->dataUtils->getStorageByUUID($storage['spec_uuid']);
-            $formFactor = strtolower((string)(is_array($spec) ? ($spec['form_factor'] ?? '') : ''));
-            if (strpos($formFactor, 'm.2') !== false || strpos($formFactor, 'm2') !== false) {
+            if (self::isM2(is_array($spec) ? $spec : [])) {
                 $m2Count++;
             }
         }
@@ -126,6 +125,22 @@ final class StorageM2CapacityRule implements RuleInterface
         }
 
         return new RuleResult($this->id(), $this->severity(), true, "M.2 count $m2Count within capacity $capacity");
+    }
+
+    public static function isM2(array $spec): bool
+    {
+        $formFactor = strtolower((string)($spec['form_factor'] ?? ''));
+        return strpos($formFactor, 'm.2') !== false || strpos($formFactor, 'm2') !== false;
+    }
+
+    /** @return array<int|string,int> sockets that cannot work, by the adapter's row id; the build page shows the rest */
+    public function socketsLostByCard(TargetState $state): array
+    {
+        $lost = [];
+        foreach ($this->splitShortfall($state)['cannot'] as $adapter) {
+            $lost[$adapter['row']['id']] = $adapter['sockets'] - 1;
+        }
+        return $lost;
     }
 
     /**

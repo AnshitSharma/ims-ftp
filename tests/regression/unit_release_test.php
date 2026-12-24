@@ -120,6 +120,7 @@ $pdo->exec('CREATE TABLE server_configurations (config_uuid TEXT, server_name TE
 $pdo->exec("INSERT INTO server_configurations (config_uuid, server_name, created_by, configuration_status) VALUES ('my-server', 'S', 1, 0)");
 $pdo->exec('CREATE TABLE config_components (id INTEGER PRIMARY KEY, config_uuid TEXT, component_type TEXT, inventory_table TEXT, inventory_id INT,
     spec_uuid TEXT, serial_number TEXT, parent_id INT, slot_ref TEXT, added_at TEXT, removed_at TEXT)');
+$pdo->exec('CREATE TABLE serverplatforminventory (id INTEGER PRIMARY KEY, status_v2 TEXT)');
 $pdo->exec("INSERT INTO config_components (id, config_uuid, component_type, inventory_table, inventory_id, spec_uuid, serial_number) VALUES
     (70, 'my-server', 'storage', 'storageinventory', 5, 'drive', 'A'), (71, 'my-server', 'storage', 'storageinventory', 6, 'drive', 'B'),
     (72, 'my-server', 'hbacard', 'serverplatforminventory', 47, 'my-hba', NULL)");

@@ -481,8 +481,6 @@ final class ReplaceComponentCommand extends BaseCommand
             LocationResolver::syncConfig($this->pdo, $this->configUuid);
         }
 
-        $sb->recalculateFormFactorLock($this->configUuid);
-
         // Swapping to a taller chassis has to grow the rack placement (or refuse) —
         // same rule the legacy add path applies.
         if ($this->componentType === 'chassis') {

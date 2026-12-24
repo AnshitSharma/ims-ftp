@@ -1,7 +1,8 @@
 <?php
 
 require_once __DIR__ . '/../components/ComponentSpecPaths.php';
-require_once __DIR__ . '/../compatibility/UnifiedSlotTracker.php';
+require_once __DIR__ . '/../validation/TargetStateBuilder.php';
+require_once __DIR__ . '/../validation/SlotPlanner.php';
 require_once __DIR__ . '/../compatibility/CpuIdentityMatcher.php';
 require_once __DIR__ . '/../chassis/ChassisManager.php';
 require_once __DIR__ . '/../components/ComponentDataService.php';
@@ -1283,69 +1284,46 @@ class ServerBuilder {
     }
 
     /**
-     * Get unified slot tracking for a server configuration
-     * Consolidates PCIe, riser, and M.2 slot information from UnifiedSlotTracker
-     *
-     * @param string $configUuid Server configuration UUID
-     * @return array Unified slot tracking data
+     * The PCIe, riser and M.2 slots of a build, all read from the engine's own ledger
+     * (TargetState over ResourceCatalog), so the page cannot disagree with the add path.
+     * An error key means the ledger could not be read; BuildAffordances then fails open.
      */
     public function getSlotTracking($configUuid) {
         try {
-            $slotTracker = new UnifiedSlotTracker($this->pdo);
-
-            // PCIe slots come from the engine's own ledger, not the tracker -- see
-            // getPcieSlotLedger() for why.
-            $pcieAvailability = $this->getPcieSlotLedger($configUuid);
-
-            // Get riser slot availability
-            $riserAvailability = $slotTracker->getRiserSlotAvailability($configUuid);
-
-            // Get M.2 slot availability
-            $m2Availability = $slotTracker->getM2SlotAvailability($configUuid);
+            $state = TargetStateBuilder::fromCurrent($this->pdo, $configUuid);
+            $pcieAvailability = $this->slotLedger($state, 'pcie_slot');
+            $riserAvailability = $this->slotLedger($state, 'riser_slot');
+            $m2Availability = $this->placeM2Drives($state)['slots'];
 
             // Build unified slot tracking response
             $result = [
                 'pcie' => [
-                    'success' => $pcieAvailability['success'],
-                    // Set only when the ledger could not be read, a real fault that
-                    // BuildAffordances answers by failing open.
-                    'error' => $pcieAvailability['error'] ?? null,
-                    'total_slots' => $pcieAvailability['total_slots'] ?? [],
-                    'used_slots' => $pcieAvailability['used_slots'] ?? [],
+                    'success' => true,
+                    'error' => null,
+                    'total_slots' => $pcieAvailability['total_slots'],
+                    'used_slots' => $pcieAvailability['used_slots'],
                     // used_slots names the model; this names the unit.
-                    'used_units' => array_intersect_key($pcieAvailability['units'] ?? [], $pcieAvailability['used_slots'] ?? []),
-                    'available_slots' => $pcieAvailability['available_slots'] ?? [],
+                    'used_units' => $pcieAvailability['used_units'],
+                    'available_slots' => $pcieAvailability['available_slots'],
                     'total_count' => 0,
                     'used_count' => 0,
                     'available_count' => 0
                 ],
                 'riser' => [
-                    // A board with no riser bays is zero capacity, not a fault. Reported
-                    // as a failure it made BuildAffordances fail open and offer "Add
-                    // riser" on boards the engine then refuses a riser on.
-                    'success' => $riserAvailability['success'] || !empty($riserAvailability['no_slots']),
-                    'error' => !empty($riserAvailability['no_slots']) ? null : ($riserAvailability['error'] ?? null),
-                    'total_slots' => $riserAvailability['total_slots'] ?? [],
-                    'used_slots' => $riserAvailability['used_slots'] ?? [],
-                    'used_units' => array_intersect_key($pcieAvailability['units'] ?? [], $riserAvailability['used_slots'] ?? []),
-                    'available_slots' => $riserAvailability['available_slots'] ?? [],
+                    'success' => true,
+                    'error' => null,
+                    'total_slots' => $riserAvailability['total_slots'],
+                    'used_slots' => $riserAvailability['used_slots'],
+                    'used_units' => $riserAvailability['used_units'],
+                    'available_slots' => $riserAvailability['available_slots'],
                     'total_count' => 0,
                     'used_count' => 0,
                     'available_count' => 0
                 ],
                 'm2' => [
-                    'success' => $m2Availability['success'],
-                    'motherboard_slots' => $m2Availability['motherboard_slots'] ?? [
-                        'total' => 0,
-                        'used' => 0,
-                        'available' => 0
-                    ],
-                    'expansion_card_slots' => $m2Availability['expansion_card_slots'] ?? [
-                        'total' => 0,
-                        'used' => 0,
-                        'available' => 0,
-                        'providers' => []
-                    ],
+                    'success' => true,
+                    'motherboard_slots' => $m2Availability['motherboard_slots'],
+                    'expansion_card_slots' => $m2Availability['expansion_card_slots'],
                     'total_count' => 0,
                     'used_count' => 0,
                     'available_count' => 0
@@ -1379,10 +1357,10 @@ class ServerBuilder {
 
             return $result;
 
-        } catch (Exception $e) {
+        } catch (\Throwable $e) {
             error_log("Error getting slot tracking: " . $e->getMessage());
             return [
-                'error' => 'Failed to get slot tracking: ' . $e->getMessage(),
+                'error' => 'Failed to get slot tracking',
                 'pcie' => ['success' => false, 'total_count' => 0, 'used_count' => 0, 'available_count' => 0],
                 'riser' => ['success' => false, 'total_count' => 0, 'used_count' => 0, 'available_count' => 0],
                 'm2' => ['success' => false, 'total_count' => 0, 'used_count' => 0, 'available_count' => 0]
@@ -1391,88 +1369,227 @@ class ServerBuilder {
     }
 
     /**
-     * PCIe slots exactly as the validation engine sees them: the resource ledger
-     * TargetState builds from ResourceCatalog, the same one PcieSlotPlacementRule
-     * plans against when a card is added.
+     * One kind of slot ('pcie_slot' or 'riser_slot') as the engine sees it. A free slot
+     * wired to a CPU that is not installed is left out, by the planner's own test; an
+     * occupied one stays, so its card is still shown.
      *
-     * This used to be UnifiedSlotTracker::getSlotAvailability(), a second slot model
-     * that drifted from the engine. It treated a board with no direct pcie_slots as a
-     * failure and returned before merging riser-provided slots, so every riser-only
-     * server (R630, DL380 Gen10, DL360 Gen9, DL325) showed zero PCIe slots and the
-     * builder hid NIC/HBA/PCIe card while the engine would have accepted one
-     * (HARDWARE-VERIFICATION-AUDIT-2026-09-29 §2.2). Reading the ledger means the
-     * builder can no longer disagree with the add path about where a card can go.
-     *
-     * A slot wired to a CPU socket that is not populated yet is left out while it is
-     * empty, as the tracker did; an occupied one stays, so its card is still shown.
-     *
-     * @return array success, total_slots / available_slots {width => [slot_ref]},
-     *               used_slots {slot_ref => occupant spec UUID}, units {slot_ref =>
-     *               occupant config_components id, riser bays too}; on failure success
-     *               false with an error, which BuildAffordances treats as fail-open.
+     * @return array total_slots / available_slots {width => [slot_ref]}, used_slots
+     *               {slot_ref => occupant spec UUID}, used_units {slot_ref => config_components id}
      */
-    private function getPcieSlotLedger($configUuid) {
-        require_once __DIR__ . '/../validation/TargetStateBuilder.php';
+    private function slotLedger(TargetState $state, $resource) {
+        $installedCpus = count($state->byType('cpu'));
 
-        try {
-            $state = TargetStateBuilder::fromCurrent($this->pdo, $configUuid);
-            $installedCpus = count($state->byType('cpu'));
+        $free = [];
+        foreach ($state->freeSlots($resource) as $row) {
+            $free[$row['owner_component_id'] . '|' . $row['slot_ref']] = true;
+        }
 
-            $free = [];
-            foreach ($state->freeSlots('pcie_slot') as $row) {
-                $free[$row['owner_component_id'] . '|' . $row['slot_ref']] = true;
+        $occupants = [];
+        foreach ($state->components() as $component) {
+            if ($component['slot_ref'] !== null) {
+                $occupants[$component['slot_ref']] = $occupants[$component['slot_ref']] ?? $component;
+            }
+        }
+
+        $ledger = ['total_slots' => [], 'used_slots' => [], 'used_units' => [], 'available_slots' => []];
+        foreach ($state->byResource($resource) as $row) {
+            $slotRef = (string)$row['slot_ref'];
+            $isFree = isset($free[$row['owner_component_id'] . '|' . $slotRef]);
+            if ($isFree && SlotPlanner::absentCpuFor($row, $installedCpus) !== null) {
+                continue;
             }
 
-            $occupantOf = [];
-            $unitOf = [];
-            foreach ($state->components() as $component) {
-                $slotRef = $component['slot_ref'];
-                if ($slotRef !== null && !isset($occupantOf[$slotRef])) {
-                    $occupantOf[$slotRef] = $component['spec_uuid'];
-                    $unitOf[$slotRef] = $component['id'];
+            // Width is the trailing token of every slot_ref ("pcie_3_x8", "riser_11447_pcie_1_x16").
+            $width = preg_match('/_(x\d+)$/i', $slotRef, $m) ? strtolower($m[1]) : 'x16';
+            $ledger['total_slots'][$width][] = $slotRef;
+            if ($isFree) {
+                $ledger['available_slots'][$width][] = $slotRef;
+            } else {
+                $ledger['used_slots'][$slotRef] = $occupants[$slotRef]['spec_uuid'] ?? null;
+                $ledger['used_units'][$slotRef] = $occupants[$slotRef]['id'] ?? null;
+            }
+        }
+        return $ledger;
+    }
+
+    /**
+     * M.2 sockets and the drives in them. No drive records its socket, so they fill the
+     * board first and then each adapter in turn. Sockets and drives are counted as
+     * storage.m2_capacity counts them; a drive beyond the last socket is counted against
+     * the board and stays unconnected.
+     *
+     * @return array slots: the page's m2 block; drives: {config_components id => connection}
+     */
+    private function placeM2Drives(TargetState $state) {
+        require_once __DIR__ . '/../validation/rules/StorageM2CapacityRule.php';
+        $lost = (new StorageM2CapacityRule($this->dataUtils))->socketsLostByCard($state);
+
+        $boardTotal = 0;
+        $boardUuid = null;
+        $providers = [];
+        foreach ($state->byResource('m2_slot') as $row) {
+            $owner = $state->find($row['owner_component_id']);
+            if ($owner['component_type'] === 'motherboard') {
+                $boardTotal += (int)$row['capacity'];
+                $boardUuid = $owner['spec_uuid'];
+                continue;
+            }
+            $spec = $this->dataUtils->getPCIeCardByUUID($owner['spec_uuid']);
+            $providers[] = [
+                'card_uuid' => $owner['spec_uuid'],
+                'model' => $spec['model'] ?? 'Unknown',
+                'm2_slots_provided' => (int)$row['capacity'] - ($lost[$owner['id']] ?? 0),
+                'used_slots' => [],
+                'form_factors' => $spec['m2_form_factors'] ?? [],
+                'slot_position' => $owner['slot_ref'] ?? 'N/A'
+            ];
+        }
+
+        $assignments = [];
+        $drives = [];
+        $adapterUsed = 0;
+        foreach ($state->byType('storage') as $drive) {
+            $spec = $this->dataUtils->getStorageByUUID($drive['spec_uuid']);
+            if (!StorageM2CapacityRule::isM2(is_array($spec) ? $spec : [])) {
+                continue;
+            }
+            $drives[$drive['id']] = ['type' => 'not_connected'];
+            if (count($assignments) >= $boardTotal) {
+                foreach ($providers as &$provider) {
+                    if (count($provider['used_slots']) < $provider['m2_slots_provided']) {
+                        $provider['used_slots'][] = true;
+                        $adapterUsed++;
+                        $drives[$drive['id']] = $this->driveConnection('pcie_adapter', $spec,
+                            "Storage connects via PCIe M.2 adapter card ({$provider['model']})", $provider['card_uuid']);
+                        continue 2;
+                    }
                 }
+                unset($provider);
+            } else {
+                $drives[$drive['id']] = $this->driveConnection('motherboard_m2', $spec, 'Storage connects via motherboard M.2 slot', $boardUuid);
             }
+            $assignments[] = ['uuid' => $drive['spec_uuid'], 'model' => $spec['model'] ?? 'Unknown', 'slot_position' => ''];
+        }
+        unset($provider);
 
-            $total = [];
-            $used = [];
-            $available = [];
-            foreach ($state->byResource('pcie_slot') as $row) {
-                $slotRef = (string)$row['slot_ref'];
-                $isFree = isset($free[$row['owner_component_id'] . '|' . $slotRef]);
+        $adapterTotal = array_sum(array_column($providers, 'm2_slots_provided'));
+        return [
+            'slots' => [
+                'motherboard_slots' => [
+                    'total' => $boardTotal,
+                    'used' => count($assignments),
+                    'available' => max(0, $boardTotal - count($assignments)),
+                    'assignments' => $assignments
+                ],
+                'expansion_card_slots' => [
+                    'total' => $adapterTotal,
+                    'used' => $adapterUsed,
+                    'available' => $adapterTotal - $adapterUsed,
+                    'providers' => $providers
+                ]
+            ],
+            'drives' => $drives
+        ];
+    }
 
-                if ($isFree && isset($row['cpu_socket']) && (int)$row['cpu_socket'] > $installedCpus) {
+    /** One drive's connection, in the shape the build page reads. */
+    private function driveConnection($type, array $spec, $description, $controllerUuid = null, $backplane = null, $compatibility = null) {
+        return [
+            'type' => $type,
+            'bay_number' => null,
+            'controller_uuid' => $controllerUuid,
+            'backplane_interface' => $backplane,
+            'storage_interface' => $spec['interface'] ?? null,
+            'compatibility_type' => $compatibility,
+            'description' => $description
+        ];
+    }
+
+    /**
+     * Where each installed drive is connected, by config_components id. Which drives have
+     * a path is StorageInterfacePathRule's answer, never a second opinion. A 2.5" or 3.5"
+     * drive goes in a bay when there is a chassis, or nowhere if no bay takes its size.
+     * The caller numbers the bays, in the order it lists the drives.
+     */
+    private function storageConnections($configUuid) {
+        try {
+            require_once __DIR__ . '/../validation/rules/StorageInterfacePathRule.php';
+            $state = TargetStateBuilder::fromCurrent($this->pdo, $configUuid);
+            $connections = $this->placeM2Drives($state)['drives'];
+            $unpathed = array_flip((new StorageInterfacePathRule($this->dataUtils))->unpathedIds($state));
+            $bays35 = count($state->byResource('drive_bay_3_5')) > 0;
+            $bays25 = $bays35 || count($state->byResource('drive_bay_2_5')) > 0;
+
+            $chassisUuid = $state->byType('chassis')[0]['spec_uuid'] ?? null;
+            $chassis = $chassisUuid === null ? null : $this->dataUtils->getChassisSpecifications($chassisUuid);
+            $backplane = is_array($chassis['backplane'] ?? null) ? $chassis['backplane'] : [];
+            $backplaneInterface = $backplane['interface'] ?? 'Unknown';
+            $boardUuid = $state->byType('motherboard')[0]['spec_uuid'] ?? null;
+            $board = $boardUuid === null ? null : $this->dataUtils->getMotherboardByUUID($boardUuid);
+
+            foreach ($state->byType('storage') as $drive) {
+                if (isset($connections[$drive['id']])) {
+                    continue; // M.2
+                }
+                $spec = $this->dataUtils->getStorageByUUID($drive['spec_uuid']);
+                if (!is_array($spec) || isset($unpathed[$drive['id']])) {
+                    $connections[$drive['id']] = ['type' => 'not_connected'];
                     continue;
                 }
 
-                // Width is the trailing token of every ledger slot_ref ("pcie_3_x8",
-                // "riser_11447_pcie_1_x16"), the same parse SlotPlanner::widthOf() uses.
-                $width = preg_match('/_(x\d+)$/i', $slotRef, $m) ? strtolower($m[1]) : 'x16';
+                $interface = strtolower((string)($spec['interface'] ?? ''));
+                $protocol = strpos($interface, 'sas') !== false ? 'sas' : (strpos($interface, 'sata') !== false ? 'sata' : 'nvme');
+                $formFactor = (string)($spec['form_factor'] ?? '');
+                $inBay = (strpos($formFactor, '2.5') !== false && $bays25) || (strpos($formFactor, '3.5') !== false && $bays35);
+                $boardPort = $protocol === 'sata' ? 'SATA port' : 'U.2 slot';
+                $onBoard = ($protocol === 'sata' && (int)($board['storage']['sata']['ports'] ?? 0) > 0)
+                    || ($protocol === 'nvme' && (int)($board['storage']['nvme']['u2_slots']['count'] ?? 0) > 0);
+                $controller = $this->driveController($state, $protocol);
 
-                $total[$width][] = $slotRef;
-                if ($isFree) {
-                    $available[$width][] = $slotRef;
-                } else {
-                    $used[$slotRef] = $occupantOf[$slotRef] ?? null;
+                $connection = ['type' => 'not_connected'];
+                if ($inBay && !empty($backplane["supports_$protocol"])) {
+                    $connection = $this->driveConnection('chassis_bay', $spec,
+                        "Storage connects via chassis backplane ({$spec['interface']} drive on $backplaneInterface backplane)",
+                        $chassisUuid, $backplaneInterface, $protocol === strtolower($backplaneInterface) ? 'native' : 'backward_compatible');
+                } elseif ($inBay && $onBoard) {
+                    $connection = $this->driveConnection('chassis_bay', $spec,
+                        "Storage sits in a chassis bay and connects to a motherboard $boardPort", $boardUuid, $backplaneInterface, 'backward_compatible');
+                } elseif ($inBay && $controller !== null) {
+                    $connection = $this->driveConnection('chassis_bay', $spec,
+                        'Storage sits in a chassis bay and connects through a controller, not the backplane', $controller, $backplaneInterface, 'hba_required');
+                } elseif ($chassisUuid === null && $onBoard) {
+                    $connection = $this->driveConnection($protocol === 'sata' ? 'motherboard_sata' : 'motherboard_u2', $spec,
+                        "Storage connects via motherboard $boardPort", $boardUuid);
+                } elseif ($chassisUuid === null && $controller !== null) {
+                    $connection = $this->driveConnection('hba_card', $spec, 'Storage connects via a controller card', $controller);
                 }
+                $connections[$drive['id']] = $connection;
             }
-
-            return [
-                'success' => true,
-                'total_slots' => $total,
-                'used_slots' => $used,
-                'available_slots' => $available,
-                'units' => $unitOf
-            ];
+            return $connections;
         } catch (\Throwable $e) {
-            error_log("ServerBuilder::getPcieSlotLedger error for config $configUuid: " . $e->getMessage());
-            return [
-                'success' => false,
-                'error' => 'Failed to read PCIe slots',
-                'total_slots' => [],
-                'used_slots' => [],
-                'available_slots' => []
-            ];
+            error_log("Error reading storage connections for $configUuid: " . $e->getMessage());
+            return [];
         }
+    }
+
+    /** The model of an installed card that can run a drive of this protocol, or null. */
+    private function driveController(TargetState $state, $protocol) {
+        foreach ($state->byType('hbacard') as $card) {
+            $spec = $this->dataUtils->getHBACardByUUID($card['spec_uuid']);
+            $speaks = strtolower((string)($spec['protocol'] ?? ''));
+            // A SAS controller runs SATA drives too. Without inside ports, NVMe still counts
+            // as reached, because StorageInterfacePathRule accepts it.
+            $matches = strpos($speaks, $protocol) !== false || ($protocol === 'sata' && strpos($speaks, 'sas') !== false);
+            if ($matches && ($protocol === 'nvme' || (int)($spec['internal_ports'] ?? 1) > 0)) {
+                return $card['spec_uuid'];
+            }
+        }
+        foreach ($protocol === 'nvme' ? $state->byType('pciecard') : [] as $card) {
+            if (!empty($this->dataUtils->getPCIeCardByUUID($card['spec_uuid'])['support_u2'])) {
+                return $card['spec_uuid'];
+            }
+        }
+        return null;
     }
 
     /**
@@ -1480,18 +1597,9 @@ class ServerBuilder {
      */
     public function getStorageConnectivity($configUuid, $components) {
         try {
-            $stmt = $this->pdo->prepare("SELECT chassis_uuid FROM server_configurations WHERE config_uuid = ?");
-            $stmt->execute([$configUuid]);
-            $chassisUuid = $stmt->fetchColumn();
-
-            $totalBays = 0;
-            if ($chassisUuid) {
-                $chassisManager = new ChassisManager();
-                $chassisResult = $chassisManager->loadChassisSpecsByUUID($chassisUuid);
-                if ($chassisResult['found']) {
-                    $totalBays = $chassisResult['specifications']['drive_bays']['total_bays'] ?? 0;
-                }
-            }
+            $state = TargetStateBuilder::fromCurrent($this->pdo, $configUuid);
+            $totalBays = array_sum(array_column(
+                array_merge($state->byResource('drive_bay_2_5'), $state->byResource('drive_bay_3_5')), 'capacity'));
 
             $connections = [];
             $usedBays = 0;
@@ -1524,7 +1632,7 @@ class ServerBuilder {
                 ],
                 'connections' => $connections
             ];
-        } catch (Exception $e) {
+        } catch (\Throwable $e) {
             error_log("Error getting storage connectivity: " . $e->getMessage());
             return ['drive_bays' => ['total' => 0, 'used' => 0, 'available' => 0], 'connections' => []];
         }
@@ -1849,6 +1957,8 @@ class ServerBuilder {
             $componentCounts = [];
             $totalComponents = 0;
             $assignedSerials = []; // Track to prevent duplicates
+            $storageConnections = null;
+            $bay = 0;
 
             // JSON-012: one query per type up front, instead of one per component inside the
             // loop below. See prefetchComponentDetails() for why the exclusion logic stays
@@ -1923,18 +2033,11 @@ class ServerBuilder {
                     'added_at' => $component['added_at']
                 ];
 
-                // Include connection data for storage components (with lazy migration)
                 if ($type === 'storage') {
-                    $storedConnection = $component['connection'] ?? null;
-                    $storedType = $storedConnection['type'] ?? 'not_connected';
-                    if (!empty($storedConnection) && $storedType !== 'not_connected') {
-                        $simplifiedComponent['connection'] = $storedConnection;
-                    } else {
-                        // Recompute: either missing or stored as not_connected (lazy migration for
-                        // storage added before chassis). Bay number is position-based so each
-                        // storage gets a distinct sequential bay slot.
-                        $bayNumber = count($componentDetails[$type] ?? []) + 1;
-                        $simplifiedComponent['connection'] = $this->computeStorageConnectionPath($configUuid, $uuid, $bayNumber);
+                    $storageConnections = $storageConnections ?? $this->storageConnections($configUuid);
+                    $simplifiedComponent['connection'] = $storageConnections[$component['config_component_id'] ?? 0] ?? ['type' => 'not_connected'];
+                    if ($simplifiedComponent['connection']['type'] === 'chassis_bay') {
+                        $simplifiedComponent['connection']['bay_number'] = ++$bay;
                     }
                 }
 
@@ -2056,51 +2159,6 @@ class ServerBuilder {
         } catch (\Throwable $e) {
             error_log("Error updating server configuration table: " . $e->getMessage());
             throw $e;
-        }
-    }
-
-    /**
-     * Compute storage connection path using StorageConnectionValidator
-     */
-    private function computeStorageConnectionPath($configUuid, $storageUuid, $bayNumber = null) {
-        try {
-            require_once __DIR__ . '/../compatibility/StorageConnectionValidator.php';
-            $storageValidator = new StorageConnectionValidator($this->pdo);
-            $existingComponents = $this->getExistingComponentsForValidation($configUuid);
-
-            $validation = $storageValidator->validate(
-                $configUuid,
-                $storageUuid,
-                $this->existingComponentsExcludingStorage($existingComponents, $storageUuid)
-            );
-
-            if ($validation['valid'] && isset($validation['primary_path'])) {
-                $path = $validation['primary_path'];
-                $details = $path['details'] ?? [];
-
-                // Use caller-supplied bay number (position-based, avoids duplication when recomputing
-                // for existing storage). Fall back to count+1 for the add-component flow where
-                // the new storage is not yet in existingComponents.
-                if ($bayNumber === null) {
-                    $existingStorageCount = count($existingComponents['storage'] ?? []);
-                    $bayNumber = $existingStorageCount + 1;
-                }
-
-                return [
-                    'type' => $path['type'],
-                    'bay_number' => $bayNumber,
-                    'controller_uuid' => $details['chassis_uuid'] ?? $details['hba_uuid'] ?? null,
-                    'backplane_interface' => $details['backplane_interface'] ?? null,
-                    'storage_interface' => $details['storage_interface'] ?? null,
-                    'compatibility_type' => $details['compatibility_type'] ?? null,
-                    'description' => $path['description'] ?? null
-                ];
-            }
-
-            return ['type' => 'not_connected'];
-        } catch (Exception $e) {
-            error_log("Error computing storage connection path: " . $e->getMessage());
-            return ['type' => 'not_connected'];
         }
     }
 
@@ -2858,87 +2916,6 @@ class ServerBuilder {
         }
     }
     
-    /**
-     * Get existing components formatted for validation
-     */
-    /**
-     * Existing components as StorageConnectionValidator::validate() expects them when the
-     * drive in question is ALREADY installed: with one entry of that drive removed.
-     *
-     * validate() answers "can this drive be ADDED to this configuration?", so the candidate
-     * is by definition not part of $existing. Describe-time callers (the drive-bay display and
-     * the finalize-time connection report) ask that same question about a drive that IS already
-     * in the config, so passing the config unchanged made checkBayAvailability() count the
-     * candidate twice: an exactly-full chassis reported "N in use, cannot add 1 more",
-     * validate() returned valid=false, and computeStorageConnectionPath() degraded the drive to
-     * 'not_connected' — which is why installed drives never appeared in a bay. [F-19]
-     *
-     * Removes exactly ONE entry (or decrements one unit of a quantity-N entry), so a second
-     * identical drive still occupies its own bay.
-     *
-     * @param array  $existing    Output of getExistingComponentsForValidation()
-     * @param string $storageUuid The drive being described
-     * @return array
-     */
-    private function existingComponentsExcludingStorage(array $existing, $storageUuid) {
-        if (empty($existing['storage']) || !is_array($existing['storage'])) {
-            return $existing;
-        }
-
-        $kept = [];
-        $removed = false;
-        foreach ($existing['storage'] as $entry) {
-            if (!$removed && is_array($entry) && ($entry['component_uuid'] ?? null) === $storageUuid) {
-                $qty = max(1, (int)($entry['quantity'] ?? 1));
-                if ($qty > 1) {
-                    $entry['quantity'] = $qty - 1;
-                    $kept[] = $entry;
-                }
-                $removed = true;
-                continue;
-            }
-            $kept[] = $entry;
-        }
-
-        $existing['storage'] = $kept;
-        return $existing;
-    }
-
-    private function getExistingComponentsForValidation($configUuid) {
-        $stmt = $this->pdo->prepare("SELECT * FROM server_configurations WHERE config_uuid = ?");
-        $stmt->execute([$configUuid]);
-        $configData = $stmt->fetch(PDO::FETCH_ASSOC);
-
-        $components = [];
-        if ($configData) {
-            $components = $this->componentsFromRows($configData);
-        }
-
-        $formatted = [
-            'chassis' => null,
-            'motherboard' => null,
-            'cpu' => [],
-            'ram' => [],
-            'storage' => [],
-            'nic' => [],
-            'pciecard' => [],
-            'risercard' => [],
-            'hbacard' => [],
-            'caddy' => []
-        ];
-
-        foreach ($components as $component) {
-            $type = $component['component_type'];
-            if ($type === 'chassis' || $type === 'motherboard') {
-                $formatted[$type] = $component;
-            } else {
-                $formatted[$type][] = $component;
-            }
-        }
-
-        return $formatted;
-    }
-
     // NOTE (2026-07-21): fixOrphanedServerUUIDs() was removed here. It was dead
     // code -- zero callers fleet-wide -- and carried the same model-vs-unit defect
     // fixed in deleteConfiguration() this session: it cleared ServerUUID with
@@ -2946,73 +2923,4 @@ class ServerBuilder {
     // the config it was called for, so a single "autofix" would have detached every
     // physical unit of that model across the whole fleet. Deleted rather than fixed;
     // scripts/verify/orphan_report.php is the supported way to detect orphans.
-
-    /**
-     * P3.4: Recalculate form factor lock when chassis or storage is removed
-     * If only one storage form factor remains, set lock. If no storage, clear lock.
-     *
-     * @param string $configUuid Server configuration UUID
-     * @return void
-     * U-C.3: exposed as a library call for the command layer.
-     */
-    public function recalculateFormFactorLock($configUuid) {
-        try {
-            require_once __DIR__ . '/../shared/DataExtractionUtilities.php';
-            $dataUtils = new DataExtractionUtilities();
-
-            // Get current configuration
-            $stmt = $this->pdo->prepare("SELECT * FROM server_configurations WHERE config_uuid = ?");
-            $stmt->execute([$configUuid]);
-            $config = $stmt->fetch(PDO::FETCH_ASSOC);
-
-            if (!$config) {
-                return;
-            }
-
-            // Extract storage components from JSON
-            $storageComponents = [];
-            {
-                // U-D.3b: storage from config_components rows, re-shaped to the legacy
-                // entry keys the loop below indexes by.
-                $storageConfigs = [];
-                foreach ($this->componentsFromRows($config) as $entry) {
-                    if (($entry['component_type'] ?? null) !== 'storage') { continue; }
-                    $storageConfigs[] = [
-                        'uuid'          => $entry['component_uuid'] ?? null,
-                        'quantity'      => $entry['quantity'] ?? 1,
-                        'slot_position' => $entry['slot_position'] ?? null,
-                    ];
-                }
-                if (is_array($storageConfigs)) {
-                    $storageComponents = $storageConfigs;
-                }
-            }
-
-            // Determine new form factor lock
-            $formFactors = [];
-            foreach ($storageComponents as $storage) {
-                $storageUuid = $storage['uuid'] ?? null;
-                if ($storageUuid) {
-                    $storageSpecs = $dataUtils->getStorageByUUID($storageUuid);
-                    if ($storageSpecs) {
-                        $formFactor = strtolower($storageSpecs['form_factor'] ?? '');
-                        // Normalize form factor
-                        if (strpos($formFactor, '2.5') !== false) {
-                            $formFactor = '2.5-inch';
-                        } elseif (strpos($formFactor, '3.5') !== false) {
-                            $formFactor = '3.5-inch';
-                        } elseif (strpos($formFactor, 'm.') !== false || strpos($formFactor, 'm2') !== false) {
-                            $formFactor = 'm.2';
-                        }
-                        $formFactors[$formFactor] = true;
-                    }
-                }
-            }
-
-            // Form factor lock is informational only (no DB update needed here)
-
-        } catch (Exception $e) {
-            error_log("Error recalculating form factor lock: " . $e->getMessage());
-        }
-    }
 }

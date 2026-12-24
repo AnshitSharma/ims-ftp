@@ -136,7 +136,7 @@ final class StorageInterfacePathRule implements RuleInterface
         //                  post-cutover tightening pass, and let VALIDATE own it.
         $subject = $state->subject();
         if ($subject !== null) {
-            $unpathed = $this->unpathedCount($state, $hasSasHba, $sasBackplane);
+            $unpathed = count($this->unpathedSas($state, $hasSasHba, $sasBackplane));
             $nvmeUnpathed = count($this->unpathedNvme($state));
             if ($unpathed === 0 && $nvmeUnpathed > 0) {
                 // Same posture as SAS below: told on every add, judged at validate.
@@ -335,20 +335,29 @@ final class StorageInterfacePathRule implements RuleInterface
             . ' no connection path (no NVMe backplane, U.2 port or NVMe-capable controller)';
     }
 
+    /** Row ids of the drives with no connection path, SAS and NVMe; the build page reads this. */
+    public function unpathedIds(TargetState $state): array
+    {
+        return array_column(array_merge(
+            $this->unpathedSas($state, $this->hasSasCapableHba($state), $this->chassisSasBackplane($state)),
+            $this->unpathedNvme($state)
+        ), 'id');
+    }
+
     /**
-     * How many drives in the state have no SAS path right now. [F-24]
+     * The drives in the state with no SAS path right now. [F-24]
      *
      * Reported in details when this evaluation declines to judge them, so the signal
      * is preserved rather than discarded -- the same posture StorageBayCapacityRule
      * took on 2026-07-25 with details['overflow'] when it stopped blocking on
      * oversubscription. A finalize-time VALIDATE (no subject) still judges them all.
      */
-    private function unpathedCount(TargetState $state, bool $hasSasHba, ?string $sasBackplane): int
+    private function unpathedSas(TargetState $state, bool $hasSasHba, ?string $sasBackplane): array
     {
         if ($hasSasHba) {
-            return 0;
+            return [];
         }
-        $count = 0;
+        $unpathed = [];
         foreach ($state->byType('storage') as $storage) {
             $spec = $this->dataUtils->getStorageByUUID($storage['spec_uuid']);
             if (!is_array($spec)) {
@@ -360,9 +369,9 @@ final class StorageInterfacePathRule implements RuleInterface
             if ($sasBackplane !== null && $this->usesChassisBays((string)($spec['form_factor'] ?? ''))) {
                 continue;
             }
-            $count++;
+            $unpathed[] = $storage;
         }
-        return $count;
+        return $unpathed;
     }
 
     /**

@@ -5,7 +5,6 @@ require_once __DIR__ . '/../../../core/models/components/ComponentSpecPaths.php'
 require_once __DIR__ . '/../../../core/models/server/ServerBuilder.php';
 require_once __DIR__ . '/../../../core/models/server/ServerConfiguration.php';
 require_once __DIR__ . '/../../../core/models/config/ConfigReadRouter.php';
-require_once __DIR__ . '/../../../core/models/compatibility/UnifiedSlotTracker.php';
 require_once __DIR__ . '/../../../core/helpers/SchemaHelper.php';
 require_once __DIR__ . '/../../../core/models/location/LocationResolver.php';
 require_once __DIR__ . '/../../../core/models/rack/ServerRelocation.php';

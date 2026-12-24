@@ -26,7 +26,7 @@ const NEEDS_CATALOGUE = [
     'spec_repository_equivalence.php',
     'unit/compatibility/compatible_listing_engine_test.php',
     'unit/compatibility/cpu_identity_matcher_test.php',
-    'unit/compatibility/storage_bay_placement_test.php',
+    'unit/build_page_counts_test.php',
     'unit/replace_component_test.php',
     'unit/rules/catalogue_slots_test.php',
     'unit/rules/hardware_limits_test.php',

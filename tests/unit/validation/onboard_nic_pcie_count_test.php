@@ -69,13 +69,9 @@ foreach ($discreteUuids as $uuid => $why) {
 
 // ------------------------------------------------------------- source pins --
 // ------------------------------------------------------- sibling agreement --
-// The bug was an inconsistency, not an isolated typo: two other layers were already
-// right. If either stops excluding onboard NICs, the fleet diverges again.
-echo "\n[2] the two layers that were already correct still are\n";
-
-$laneSrc = @file_get_contents($ROOT . '/core/models/compatibility/PcieLaneBudgetValidator.php');
-check('PcieLaneBudgetValidator still skips onboard NICs',
-    is_string($laneSrc) && strpos($laneSrc, "'onboard-'") !== false);
+// The bug was an inconsistency, not an isolated typo: another layer was already
+// right. If it stops excluding onboard NICs, the fleet diverges again.
+echo "\n[2] the layer that was already correct still is\n";
 
 $ruleSrc = @file_get_contents($ROOT . '/core/models/validation/rules/PcieSlotPlacementRule.php');
 check('PcieSlotPlacementRule still skips onboard NICs',

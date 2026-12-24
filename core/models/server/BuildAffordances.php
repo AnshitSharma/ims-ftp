@@ -10,8 +10,8 @@
  * It holds NO hardware knowledge of its own. Every rule delegates to the
  * authority that already owns it:
  *
- *   PCIe slots (board + riser-provided, minus socket-gated)  UnifiedSlotTracker
- *   Riser bays                                               UnifiedSlotTracker
+ *   PCIe slots (board + riser-provided, minus socket-gated)  ServerBuilder::getSlotTracking()
+ *   Riser bays                                               ServerBuilder::getSlotTracking()
  *   Which NIC cages accept an SFP                            NICPortTracker
  *   Storage form factors                                     DataExtractionUtilities
  *
@@ -158,7 +158,7 @@ class BuildAffordances {
      * total_count 0 and is hidden below. PCIe used to need a special case here,
      * matching the tracker's "No PCIe slots defined" text, because that tracker
      * reported riser-only boards as a failure. PCIe now comes from the engine's
-     * ledger (ServerBuilder::getPcieSlotLedger()), which reports that board's
+     * ledger (ServerBuilder::slotLedger()), which reports that board's
      * zero direct slots plus whatever its risers provide.
      */
     private function slotOption(array $slotBlock, $hasMotherboard, $gate, $slotNoun) {
