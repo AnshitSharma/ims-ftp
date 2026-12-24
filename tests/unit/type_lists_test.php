@@ -18,13 +18,10 @@ $names = function ($text, $pattern = "/'([a-z]+)'/") {
     return $m[1];
 };
 $keys = "/'([a-z]+)'\s*=>/";
-require_once "$root/core/models/components/ComponentSpecPaths.php";
-$specPaths = array_keys(ComponentSpecPaths::getAll());
-sort($specPaths);
 
 $expected = $names($block('core/helpers/BaseFunctions.php', "define('VALID_COMPONENT_TYPES', [", ']'));
 $lists = [
-    'ComponentSpecPaths' => $specPaths,
+    'ComponentSpecPaths' => $names($block('core/models/components/ComponentSpecPaths.php', 'const PATHS = [', '];'), $keys),
     'LocationResolver::COMPONENT_TYPES' => $names($block('core/models/location/LocationResolver.php', 'const COMPONENT_TYPES = [', '];')),
     'WorkflowConfig fallback' => $names($block('core/config/WorkflowConfig.php', "return ['cpu'", ']') . "'cpu'"),
     'asset tag codes' => $names($block('core/helpers/Inventory.php', '$codes = [', '];'), $keys),
