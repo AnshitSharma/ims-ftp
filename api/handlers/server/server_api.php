@@ -3522,6 +3522,13 @@ function handleSetPlatform($serverBuilder, $user) {
         // until the wipe below commits.
         $installed = $serverBuilder->summarizeInstalledComponents($configUuid, $configRow);
 
+        // Releasing what is there is a removal, so it needs the permission removing needs.
+        if ($installed['total'] > 0 && !hasPermission($pdo, 'server.edit', $user['id'])) {
+            $pdo->rollBack();
+            send_json_response(0, 1, 403, "This server already holds parts (" . $installed['summary']
+                . "). Changing its platform would remove them, and your role cannot remove parts. Ask an admin.");
+        }
+
         if ($installed['total'] > 0 && !$confirmWipe) {
             $pdo->rollBack();
             send_json_response(0, 1, 409, "Installing a compute platform releases everything currently in this server ("

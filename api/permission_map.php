@@ -64,8 +64,9 @@ return [
         'list-platforms' => 'server.view',
         // set-platform installs a compute platform: it CONSUMES a stocked unit and
         // releases whatever was in the build, so it is a create-family action, not an
-        // edit. remove-platform only releases, which is the edit family (same as
-        // remove-component).
+        // edit. Over a build that already holds parts the handler also asks for
+        // server.edit. remove-platform only releases, which is the edit family (same
+        // as remove-component).
         'set-platform' => 'server.create',
         'remove-platform' => 'server.edit',
         // 2026-08-26: update-location finally has a handler. It sets the location
@@ -100,20 +101,22 @@ return [
         'update' => 'rack.edit',
         'delete' => 'rack.delete',
         'assign-server' => 'rack.assign',
-        'unassign-server' => 'rack.assign',
+        // Taking something OUT of a rack is a removal, so it is not rack.assign:
+        // a role can place and move equipment without being able to remove it.
+        'unassign-server' => 'rack.delete',
         // Blade enclosures (seeder 2026_09_03_003). No new permissions: an
-        // enclosure is rack furniture, so installing, moving and removing one
-        // is the same authority as editing the rack it goes in, and the model
-        // list is a read. Slotting a SERVER into a bay is assign-server above.
+        // enclosure is rack furniture, so installing and moving one is the same
+        // authority as editing the rack it goes in, removing one is rack.delete,
+        // and the model list is a read. Slotting a SERVER into a bay is assign-server above.
         'enclosure-models' => 'rack.view',
         'enclosure-add' => 'rack.edit',
         'enclosure-update' => 'rack.edit',
-        'enclosure-remove' => 'rack.edit',
+        'enclosure-remove' => 'rack.delete',
         // Network devices (seeder 2026_09_29_001). Racking one is the same
-        // authority as racking a server, so no new permission: placing, moving
-        // and removing are rack.assign, and the placeable list is a read.
+        // authority as racking a server, so no new permission: placing and moving
+        // are rack.assign, removing is rack.delete, and the placeable list is a read.
         'device-assign' => 'rack.assign',
-        'device-unassign' => 'rack.assign',
+        'device-unassign' => 'rack.delete',
         'placeable-devices' => 'rack.view',
     ],
 

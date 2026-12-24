@@ -2283,10 +2283,11 @@ class ServerBuilder {
      * Empty a configuration: release every unit AND clear what the config records.
      *
      * This is the shared primitive behind both ways a compute platform can change --
-     * removing it, and installing a different one over an existing build. The user was
-     * explicit that either one releases the WHOLE build, not just the platform's own
-     * parts: a board and chassis that came out of a different product cannot be trusted
-     * to fit the CPUs, DIMMs and drives that were chosen around them.
+     * removing it, and installing a different one over an existing build -- and behind
+     * retiring a server. The user was explicit that a platform change releases the WHOLE
+     * build, not just the platform's own parts: a board and chassis that came out of a
+     * different product cannot be trusted to fit the CPUs, DIMMs and drives that were
+     * chosen around them.
      *
      * config_events is deliberately NOT deleted -- it is the audit trail of what
      * happened to this configuration, and the configuration still exists.
@@ -2295,8 +2296,8 @@ class ServerBuilder {
      *
      * @return int units released
      */
-    public function clearConfigurationComponents($configUuid, $userId) {
-        $released = $this->releaseAllComponents($configUuid, $userId, 'Released when the compute platform changed');
+    public function clearConfigurationComponents($configUuid, $userId, $why = 'Released when the compute platform changed') {
+        $released = $this->releaseAllComponents($configUuid, $userId, $why);
 
         $this->deleteFromRetiredTable('config_resources', 'config_uuid = ?', [$configUuid]);
         $this->purgeConfigComponentRows($configUuid);

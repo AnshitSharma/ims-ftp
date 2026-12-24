@@ -47,6 +47,9 @@ require_once __DIR__ . '/../validation/Trigger.php';
  * allocated->installed promotions for every live component still sitting at
  * status_v2='allocated' (the state-machine vocabulary's "reserved but not
  * yet running" value) now that the config itself is finalized.
+ *
+ * Retiring a real server returns everything in it to stock, the box included,
+ * in the same transaction. A virtual build holds no units and keeps its design.
  */
 final class TransitionStatusCommand extends BaseCommand
 {
@@ -66,6 +69,8 @@ final class TransitionStatusCommand extends BaseCommand
      * one.
      */
     private $requiresFullValidation = null;
+    /** @var bool read from the locked row in buildTarget() */
+    private $isVirtual = false;
 
     public function __construct(PDO $pdo, string $configUuid, string $toStatus, string $notes, int $userId, ?int $expectedRevision = null, bool $systemAuthorized = false)
     {
@@ -135,6 +140,8 @@ final class TransitionStatusCommand extends BaseCommand
 
     protected function buildTarget(TargetState $current, array $lockedRow): TargetState
     {
+        $this->isVirtual = !empty($lockedRow['is_virtual']);
+
         // Read from the LOCKED row, not from a second query that could disagree
         // with the row this transition is about to write. [F-08]
         if (!empty($lockedRow['is_virtual'])
@@ -177,6 +184,15 @@ final class TransitionStatusCommand extends BaseCommand
         if ($this->notes !== '') {
             $stmt = $pdo->prepare('UPDATE server_configurations SET notes = ? WHERE config_uuid = ?');
             $stmt->execute([$this->notes, $this->configUuid]);
+        }
+
+        if ($this->toStatus === 'retired' && !$this->isVirtual) {
+            (new ServerBuilder($pdo))->clearConfigurationComponents(
+                $this->configUuid, $this->actor, 'Returned to stock when the server was retired');
+            $pdo->prepare('UPDATE server_configurations
+                              SET platform_uuid = NULL, platform_version_uuid = NULL, platform_name = NULL
+                            WHERE config_uuid = ?')->execute([$this->configUuid]);
+            return;
         }
 
         // Finalizing is what makes a reserved unit installed. A lighter edge

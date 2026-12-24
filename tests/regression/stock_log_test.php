@@ -48,6 +48,7 @@ require_once $ROOT . '/core/models/server/ServerBuilder.php';
 require_once $ROOT . '/core/models/commands/AddComponentCommand.php';
 require_once $ROOT . '/core/models/commands/RemoveComponentCommand.php';
 require_once $ROOT . '/core/models/commands/ReplaceComponentCommand.php';
+require_once $ROOT . '/core/models/commands/TransitionStatusCommand.php';
 require_once $ROOT . '/core/models/rack/RackEnclosure.php';
 require_once $ROOT . '/api/handlers/users/users_api.php';
 require_once $ROOT . '/api/handlers/auth/auth_api.php';
@@ -265,6 +266,24 @@ $builder->clearConfigurationComponents('conf-3', 9);
 $pdo->commit();
 $log = fresh();
 check('clearing a server records its parts too', count($log) === 1 && $log[0]['component_id'] == 33 && strpos($log[0]['notes'], 'BDC-STO-000005') !== false);
+
+foreach (['platform_uuid', 'platform_version_uuid', 'platform_name'] as $column) { $pdo->exec("ALTER TABLE server_configurations ADD $column TEXT"); }
+$retire = function ($config, $virtual, $to = 'retired') use ($pdo) {
+    $pdo->exec("UPDATE storageinventory SET Status = 2, ServerUUID = '$config' WHERE ID = 5");
+    $pdo->exec("UPDATE server_configurations SET platform_name = 'Box' WHERE config_uuid = '$config'");
+    apply(new TransitionStatusCommand($pdo, $config, $to, '', 9), ['isVirtual' => $virtual]);
+    return rows("SELECT s.Status s, s.ServerUUID u, c.platform_name p, c.status_v2 v FROM storageinventory s, server_configurations c
+                  WHERE s.ID = 5 AND c.config_uuid = '$config'")[0];
+};
+server('conf-5', 45);
+fresh();
+check('deploying a server keeps its parts', $retire('conf-5', false, 'deployed') == ['s' => 2, 'u' => 'conf-5', 'p' => 'Box', 'v' => 'deployed'] && !fresh());
+check('retiring one returns them to stock', $retire('conf-5', false) == ['s' => 1, 'u' => null, 'p' => null, 'v' => 'retired']);
+$log = fresh();
+check('and the log says why', count($log) === 1 && strpos($log[0]['notes'], 'server was retired') !== false);
+check('a virtual build keeps its design', $retire('conf-5', true)['p'] === 'Box');
+$pdo->exec('UPDATE storageinventory SET Status = 1, ServerUUID = NULL WHERE ID = 5');
+fresh();
 
 echo "-- status, failure date and site (IMS-INV-016, 017, 018, 023) --\n";
 server('conf-4', 36);
