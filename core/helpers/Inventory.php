@@ -1477,7 +1477,7 @@ function deleteComponent($pdo, $type, $id, $userId) {
     // SystemInventoryStateRule / M-13) and now blocks the build it poisoned.
     //
     // LOCK ORDER matches AddComponentCommand's: it takes the config lock, then
-    // the inventory row (lockAndCheckComponent). So an add cannot write a
+    // the inventory row (BaseCommand::lockUnit). So an add cannot write a
     // config_components row for this unit without first waiting on the inventory
     // row lock taken below — which means that once we hold it, the claim read is
     // stable and needs no second lock, and there is no cycle to deadlock on.

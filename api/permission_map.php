@@ -168,7 +168,7 @@ return [
         'test'            => 'notification.manage',
     ],
 
-    // Shared template for the 10 component-type modules.
+    // Shared template for every component-type module.
     'component' => [
         'list' => '{module}.view',
         'get' => '{module}.view',

@@ -244,7 +244,7 @@ class ServerConfiguration {
      *
      * U-D.3b: reads config_components rows through ConfigReadRouter. This method used to
      * be a THIRD independent decoder of the nine JSON columns, alongside
-     * ServerBuilder::extractComponentsFromJson() and ServerState::buildComponents(), and
+     * ServerBuilder::extractComponentsFromJson() and the since-deleted ServerState::buildComponents(), and
      * the three had already drifted -- this one silently dropped serial_number and
      * inventory_id, so a caller could not tell two units of one model apart. Routing it
      * collapses all three onto the one authority and fixes that drift as a side effect.

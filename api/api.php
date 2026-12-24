@@ -200,14 +200,14 @@ try {
             break;
 
         case 'location':
-            // Unlike `rack`, this module is NOT role-gated whole. Reads have to
+            // This module is NOT role-gated whole. Reads have to
             // stay open: the Add Component form, the Create Server form, the
             // Bulk Update dialog and the location filter on every inventory page
             // all render a location dropdown from location-list, and a user who
             // cannot read it cannot file a component at all. Location names are
             // not sensitive.
             //
-            // The WRITES are admin/super_admin, matching the rack module -- the
+            // The WRITES are admin/super_admin -- the
             // shape of the estate is not something individual users redraw.
             if (in_array($operation, ['create', 'update', 'delete'], true)) {
                 if (!userHasRole($pdo, $user['id'], 'super_admin') && !userHasRole($pdo, $user['id'], 'admin')) {
@@ -297,7 +297,7 @@ try {
             // super_admin role check inside its handler, so the four vendor.*
             // permissions the role editor offers did nothing at all. Now it goes
             // through the same central map as server, rack, location and the
-            // twelve component modules — one fewer authorization idiom (§1.3).
+            // component modules — one fewer authorization idiom (§1.3).
             requireModulePermission('vendor', $operation, $user);
             require_once(__DIR__ . '/handlers/vendors/vendor_api.php');
             handleVendorOperations($operation, $user);
@@ -379,8 +379,7 @@ function handlePipelineOperations($operation, $user) {
     global $pdo;
 
     // Raising and tracking a Request is open to any authenticated user — that is
-    // the point of the Requests module, and it is what lets a viewer ask for
-    // temporary access. The four operations below fall through to each handler's
+    // the point of the Requests module. The operations below fall through to each handler's
     // own ACL check (pipeline.create / .view_own / .template_view), which is the
     // real gate.
     //

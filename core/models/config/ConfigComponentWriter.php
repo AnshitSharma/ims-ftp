@@ -49,40 +49,6 @@
  * This class does no ims-data spec loading of its own (CLAUDE.md:
  * specs come from ComponentDataService only) — ResourceCatalog (U-L.1) is
  * the one exception, since it exists specifically to own that parsing.
- *
- * U-L.2 (ledger dual-writer): afterLegacyAdd() also inserts config_resources
- * provider rows for whatever ResourceCatalog::provides() returns, and one
- * consumption row per ResourceCatalog::consumes() entry (scalar resources
- * only, e.g. pcie_lane — see RV-1/RV-2 below for what's deliberately NOT
- * covered). A CatalogException from either call propagates exactly like a
- * repository failure: this whole method never catches, so it rolls back the
- * legacy write it followed too (fail-closed, INV-5) — this only happens
- * when the flag is already 'on' (mode() returns early above otherwise).
- *
- * DEFERRED CONSUMPTION (F-PSU fix, 2026-07-15): a consumption entry whose
- * resource has NO provider row yet in this config is NOT an error — legacy
- * imposes no build order (power/lanes are only checked at validate/finalize
- * time), so e.g. adding a CPU (consumes psu_watt) before the chassis (the
- * only psu_watt provider) must succeed exactly as it always has. Such an
- * entry is skipped with an error_log() note, and retro-attached later by
- * attachDeferredConsumers() the moment a provider of that resource is added.
- * Removing a provider already detaches its attached consumption rows
- * (cleanupLedgerForRemove() deletes by provider_id), so the two directions
- * stay symmetric. Malformed-spec CatalogExceptions still propagate
- * fail-closed as before — only provider absence is downgraded.
- *
- * RV-1 (carried from U-1.2's pack): DIMM slot consumer-linking is not
- * possible because RAM's legacy slot_ref is unknown at this layer.
- * RV-2 (new, this unit): discrete PCIe/riser slot consumer-linking (e.g. a
- * pciecard occupying a motherboard-provided pcie_slot) is NOT implemented.
- * ResourceCatalog's slot_ref naming (pcie_{n}_{width}, assigned in JSON-array
- * encounter order) has no relationship to the legacy slot-assignment
- * system's slot IDs (e.g. UnifiedSlotTracker::loadMotherboardPCIeSlots()'s
- * "pcie_{width}_slot_{n}"), so a direct slot_ref string match would either
- * never link anything or link the wrong slot. Every discrete-resource
- * provider row's consumer_id stays NULL from this unit. A follow-up unit
- * should either reconcile the two naming schemes or add a translation layer
- * before slot-level consumer linking can be implemented correctly.
  */
 class ConfigComponentWriter
 {

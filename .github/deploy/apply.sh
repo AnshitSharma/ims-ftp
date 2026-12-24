@@ -2,7 +2,7 @@
 # Runs on the server against the bundle deploy.sh streamed over. Replaces only files whose bytes
 # differ: each is copied beside its target and renamed over it, so a request never runs a
 # half-written file. Deletes files that dropped out of the previous deploy's manifest; anything
-# never tracked in git (.env, ims-data, uploads) is never touched. Prints relative paths only.
+# never tracked in git (.env, uploads) is never touched. Prints relative paths only.
 set -uo pipefail
 
 b="$1"

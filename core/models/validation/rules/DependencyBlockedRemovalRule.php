@@ -8,8 +8,8 @@ require_once __DIR__ . '/../SlotPlanner.php';
 
 /**
  * RULE_MAP.md: dependency.blocked_removal (E). Legacy audit: ONLY nic->sfp
- * dependents were ever enforced on removal (ServerBuilder::removeComponent,
- * ~987 — a hard-coded "detach orphaned SFPs" special case). This rule is
+ * dependents were ever enforced on removal (the old ServerBuilder::removeComponent,
+ * deleted 2026-12-24 — a hard-coded "detach orphaned SFPs" special case). This rule is
  * every DEPENDS_ON edge from the target-design's dependency map (quoted in
  * the pack, no other source needed):
  *   cpu->motherboard; ram->motherboard; riser->motherboard;

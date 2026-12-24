@@ -234,8 +234,8 @@ class JWTHelper {
 
     /**
      * Detect "table missing" (1146) / "column missing" (1054) PDO errors
-     * so verifyToken() can fail open only when the revocation migration
-     * hasn't been applied yet.
+     * so verifyToken() can name the missing seeder in the log. It refuses
+     * the token either way.
      */
     private static function isMissingSchemaError(PDOException $e) {
         // errorInfo[1] is the driver-specific code. For MySQL:

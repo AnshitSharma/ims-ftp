@@ -17,7 +17,8 @@
  * without narrowing anything an admin can do today. hasPermission() returns
  * true unconditionally for admin and super_admin (BaseFunctions.php), so the
  * "must hold what you grant" rules below are no-ops for them and bite only the
- * roles that could actually escalate.
+ * roles that could actually escalate. The rank rules (RESTRICTED_ROLES) do bind
+ * an admin: an admin cannot give, take or edit super_admin.
  */
 final class GrantPolicy
 {

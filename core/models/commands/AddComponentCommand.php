@@ -195,7 +195,7 @@ final class AddComponentCommand extends BaseCommand
      * The mechanism is a gap between two guards that each looked complete:
      *   * assertInventoryAvailability() passes a Status=2 unit whose ServerUUID is
      *     THIS config -- an exemption meant for re-adding a unit already bound here;
-     *   * lockAndCheckComponent() with no serial orders available units first but
+     *   * lockUnit() with no serial orders available units first but
      *     falls back to that same in-use unit when the model has no other;
      *   * ConfigComponentRepository::insert() then takes the ON DUPLICATE KEY branch
      *     on uq_inventory_once and UPDATEs the row it already wrote.

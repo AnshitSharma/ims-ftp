@@ -1,6 +1,5 @@
-# The working copy of this repo IS what the SFTP watcher uploads to production.
-# Never let git rewrite line endings on checkout -- a checkout that changed them
-# would change the bytes running in production.
+# The deploy sends the committed bytes to production. Never let git rewrite line
+# endings: that would change every line of the files running there.
 #
 # This repo is NOT uniformly CRLF, despite what this file used to claim. Endings
 # are mixed FILE BY FILE -- ServerBuilder.php is pure CRLF, server_api.php and

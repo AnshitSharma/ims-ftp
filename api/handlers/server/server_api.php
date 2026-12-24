@@ -907,8 +907,7 @@ function handleAddComponent($serverBuilder, $user) {
         }
 
         // A component the installed compute platform owns cannot be touched on its
-        // own. The guard sits here, ahead of the COMMAND_LAYER_ENABLED branch below,
-        // so it holds identically in off, shadow and enforce mode.
+        // own. The guard sits here, before the command runs.
         assertNotPlatformOwned($pdo, $config, $componentType);
         
         // P9/U-A.1: the advisory pre-transaction validation that used to run here
@@ -949,7 +948,7 @@ function handleAddComponent($serverBuilder, $user) {
             // inside ONE outer transaction, all-or-nothing (a later unit,
             // U-D.3, removes multi-unit quantity support entirely). Each
             // dispatch re-locks the same UUID's inventory rows
-            // (AddComponentCommand::lockAndCheckComponent, which orders
+            // (BaseCommand::lockUnit, which orders
             // available units first -- A-L1) -- the row the previous
             // iteration just claimed is no longer Status=1, so each
             // iteration naturally claims the NEXT available physical unit
@@ -1189,8 +1188,7 @@ function handleRemoveComponent($serverBuilder, $user) {
     $componentType = $_POST['component_type'] ?? '';
     $componentUuid = $_POST['component_uuid'] ?? '';
     // Identifies WHICH physical unit when several share the model UUID. Optional:
-    // ServerBuilder falls back to the config JSON, then to the inventory row's
-    // ServerUUID. add-component has always accepted this; remove never read it.
+    // without it or inventory_id, RemoveComponentCommand takes the first unit of that model.
     $serialNumber = $_POST['serial_number'] ?? null;
 
     if (empty($configUuid) || empty($componentType) || empty($componentUuid)) {
@@ -1210,11 +1208,8 @@ function handleRemoveComponent($serverBuilder, $user) {
         }
 
         // A component the installed compute platform owns cannot be touched on its
-        // own. The guard sits here, ahead of the COMMAND_LAYER_ENABLED branch below,
-        // so it holds identically in off, shadow and enforce mode.
+        // own. The guard sits here, before the command runs.
         assertNotPlatformOwned($pdo, $config, $componentType, $componentUuid, $serialNumber);
-
-        // Phase 3: NIC removal validation and NIC config update now handled in ServerBuilder::removeComponent()
 
         // P9/U-C.3: RemoveComponentCommand is the removal path -- the
         // shadow-comparison branch and the legacy removeComponent() fallback are
@@ -2347,7 +2342,7 @@ function handleImportVirtual($serverBuilder, $user) {
             if ($availableComponent) {
                 // Component is available - add it to real config
                 // NO SERIAL PIN. This used to pass $availableComponent['SerialNumber'],
-                // which AddComponentCommand::lockAndCheckComponent() turns into
+                // which BaseCommand::lockUnit() turns into
                 // `WHERE UUID = ? AND SerialNumber = ?`. Two failures followed:
                 //   * serial-less stock (SerialNumber NULL, addressed by AssetTag)
                 //     matched nothing and every such entry warned 'import_failed';

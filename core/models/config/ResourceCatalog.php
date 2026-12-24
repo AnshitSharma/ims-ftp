@@ -262,9 +262,8 @@ class ResourceCatalog
     /**
      * What resources a component CONSUMES from a scalar/pooled provider (e.g.
      * a CPU's total pcie_lane budget). Discrete resources (pcie_slot,
-     * riser_slot) are NOT covered here — see U-L.2's handoff for why slot-level
-     * consumer linking is deferred (RV-2: ResourceCatalog's slot_ref naming
-     * does not match the legacy slot-assignment system's slot IDs).
+     * riser_slot) are NOT covered here: which card sits in which slot is the
+     * row's own slot_ref.
      *
      * @return array<int, array{resource:string, amount:int}>
      */

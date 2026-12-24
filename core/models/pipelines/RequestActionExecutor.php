@@ -136,8 +136,8 @@ class RequestActionExecutor
             'required' => ['config_uuid', 'to_status'],
             'optional' => ['notes'],
         ],
-        // 2026-08-26. Moving a server is admin work -- api.php role-gates the
-        // whole rack module -- so this is the only route for anyone else. The
+        // 2026-08-26. Moving a server directly needs rack.assign; this is the
+        // route for anyone without it. The
         // requester never gains rack.assign; the approval performs the move.
         //
         // rack_uuid + start_u are OPTIONAL because "put it at this site but not

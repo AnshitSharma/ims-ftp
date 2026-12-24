@@ -7,7 +7,7 @@ require_once __DIR__ . '/../server/ServerBuilder.php';
 
 /**
  * RemoveComponentCommand — the command-layer strangler over
- * ServerBuilder::removeComponent() (was 986-1094+), with genuine cascade
+ * the old ServerBuilder::removeComponent() (deleted 2026-12-24), with genuine cascade
  * support DependencyBlockedRemovalRule (U-R.8) now enforces uniformly
  * instead of legacy's one hard-coded nic->sfp special case.
  *
@@ -320,7 +320,7 @@ final class RemoveComponentCommand extends BaseCommand
 
         // Removing a motherboard must take its onboard NICs with it.
         //
-        // The legacy path has always done this (ServerBuilder::removeComponent(), the
+        // The old path, since deleted, always did this (ServerBuilder::removeComponent(), the
         // A-E6 hardening); the command layer never did, and production runs
         // COMMAND_LAYER_ENABLED=enforce. The rows-side cascade alone was not enough:
         // an onboard port lives in the nic_config JSON blob as a synthetic

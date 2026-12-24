@@ -13,7 +13,7 @@
  *   {type}inventory         — .location_uuid (+ .StoreLocation shelf) for loose stock
  *
  * READS ARE BROADLY PERMISSIONED, WRITES ARE NOT.
- *   Unlike the rack module -- which api.php role-gates whole -- only create,
+ *   Only create,
  *   update and delete here are restricted to admin/super_admin. list/get/racks
  *   need to stay open because the Add Component form, the Create Server form,
  *   the Bulk Update dialog and the location filter on every inventory page all

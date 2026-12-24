@@ -377,7 +377,7 @@ final class StorageInterfacePathRule implements RuleInterface
     /**
      * Legacy checkHBACardPath() (~492-535) does not accept just any HBA for a
      * SAS drive -- it requires one whose spec `protocol` mentions SAS (e.g.
-     * "SAS/SATA/NVMe Tri-Mode"). All 16 hbacard models in ims-data carry the
+     * "SAS/SATA/NVMe Tri-Mode"). Every hbacard model in ims-data carries the
      * field, so a missing `protocol` means an unreadable spec, not a
      * non-SAS card; such a card is not counted as a path.
      */
@@ -402,8 +402,7 @@ final class StorageInterfacePathRule implements RuleInterface
      * The chassis-bay path from legacy checkChassisBackplaneCapability():
      * `chassis.backplane.supports_sas`. Returns the chassis spec_uuid that
      * provides the path (for the RuleResult context), or null if there is no
-     * such chassis. All 25 chassis entries in ims-data declare a `backplane`
-     * object, so a missing one is an unreadable spec and grants no path.
+     * such chassis. A chassis without a `backplane` object grants no path.
      */
     private function chassisSasBackplane(TargetState $state): ?string
     {

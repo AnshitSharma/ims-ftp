@@ -240,7 +240,7 @@ class ComponentDataService {
         // A board or chassis that belongs to a server compute platform is described
         // inside the platform file, not in motherboard-/chasis-level-3.json, and has no
         // inventory row of its own. Checked FIRST so every engine consumer
-        // (ServerState, UnifiedSlotTracker, MemoryAuthority, NICPortTracker, ...)
+        // (the validation rules, NICPortTracker, ...)
         // resolves it through the path it already uses, unchanged.
         $platformOwned = $this->findPlatformOwnedSpec($componentType, $uuid);
         if ($platformOwned !== null) {
