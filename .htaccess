@@ -22,7 +22,7 @@ AddDefaultCharset UTF-8
 </FilesMatch>
 
 # ── Block sensitive dot-files and config ─────────────────────
-<FilesMatch "^(\.env|\.env\..+|\.git|\.gitignore|\.htaccess|\.htpasswd|composer\.json|composer\.lock)$">
+<FilesMatch "^(\.env|\.env\..+|\.user\.ini|\.git|\.gitignore|\.htaccess|\.htpasswd|composer\.json|composer\.lock)$">
     Order Deny,Allow
     Deny from all
 </FilesMatch>
@@ -38,6 +38,10 @@ AddDefaultCharset UTF-8
     # Block .git / .svn directories
     RewriteRule ^\.git(/.*)?$  - [F,L]
     RewriteRule ^\.svn(/.*)?$  - [F,L]
+
+    # Internal folders: logs hold spec caches and rate-limit counters, whose
+    # .ser and .json files no rule above covers
+    RewriteRule ^(logs|database|tests)(/|$) - [F,L]
 
     # Block any PHP that is not api/api.php
     RewriteCond %{REQUEST_FILENAME} !api/api\.php$
@@ -100,23 +104,6 @@ AddDefaultCharset UTF-8
     Header unset Server
     Header unset X-Powered-By
     Header always unset X-Powered-By
-</IfModule>
-
-# ── PHP security ─────────────────────────────────────────────
-<IfModule mod_php7.c>
-    php_flag  expose_php                Off
-    php_flag  display_errors            Off
-    php_flag  display_startup_errors    Off
-    php_flag  log_errors                On
-    php_flag  allow_url_fopen           Off
-    php_flag  allow_url_include         Off
-    php_value upload_max_filesize       2M
-    php_value post_max_size             4M
-    php_value disable_functions         "exec,passthru,shell_exec,system,proc_open,popen,parse_ini_file,show_source,phpinfo"
-    php_value session.cookie_httponly   1
-    php_value session.cookie_secure     1
-    php_value session.use_strict_mode   1
-    php_value session.cookie_samesite   "Strict"
 </IfModule>
 
 # ── Allowed HTTP methods ──────────────────────────────────────

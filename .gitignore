@@ -7,6 +7,8 @@
 
 # Error logs
 logs/*.log
+logs/.spec_cache_*
+logs/rate_limits/
 
 # IDE settings
 .vscode/
@@ -22,3 +24,4 @@ AGENTS.md
 
 # Zip files
 ims-ftp.zip
+.ftpquota

@@ -173,6 +173,7 @@ function handleLogin() {
         // pattern auth-microsoft_start already uses for oauth_login_states.
         // Bounded and best-effort: housekeeping must never cost someone a login.
         JWTHelper::cleanupExpiredTokens($pdo);
+        $loginLimiter->cleanup();
 
         error_log("Login successful for user: $username (ID: " . $user['id'] . ")");
 

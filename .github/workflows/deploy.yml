@@ -26,13 +26,13 @@ jobs:
     env:
       CATALOGUE_KEY: ${{ secrets.CATALOGUE_KEY }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       # The spec catalogue is in the private IMS-Frontend repository. CATALOGUE_KEY is a read-only
       # deploy key for it; until that secret exists, the tests that need the catalogue are skipped.
       - name: Fetch the catalogue
         if: env.CATALOGUE_KEY != ''
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           repository: ${{ github.repository_owner }}/IMS-Frontend
           ssh-key: ${{ secrets.CATALOGUE_KEY }}
@@ -55,7 +55,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Deploy changed files
         env:

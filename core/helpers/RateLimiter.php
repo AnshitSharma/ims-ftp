@@ -94,9 +94,10 @@ class RateLimiter {
     }
 
     /**
-     * Clean up expired rate limit files (call periodically).
+     * Delete counters nobody has touched for a while. Runs after a successful login;
+     * the host has no scheduler. The age must exceed the longest window in use.
      */
-    public function cleanup(int $maxAgeSeconds = 3600): void {
+    public function cleanup(int $maxAgeSeconds = 86400): void {
         if (!is_dir($this->storageDir)) return;
 
         $files = glob($this->storageDir . '/*.json');

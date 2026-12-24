@@ -114,7 +114,7 @@ date_default_timezone_set($timezone);
 // APPLICATION CONFIGURATION
 // =============================================================================
 
-define('APP_ENV', getenv('APP_ENV') ?: 'development');
+define('APP_ENV', getenv('APP_ENV') ?: 'production');
 
 // =============================================================================
 // JWT CONFIGURATION
